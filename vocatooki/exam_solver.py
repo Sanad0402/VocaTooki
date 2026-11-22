@@ -133,7 +133,7 @@ def open_exam(altdriver, timeout=60):
     return False
 
 
-def solve_exam_pages(altdriver, label="", dismiss_help=False, page_patience=0.0):
+def solve_exam_pages(altdriver, label="", dismiss_help=False, page_patience=0.0, shots_key=None):
     """Solve the 3 pages of an exam that is ALREADY open, and submit it.
 
     Split out of ``solve_exam`` so a test can navigate to the exam its own way
@@ -145,11 +145,67 @@ def solve_exam_pages(altdriver, label="", dismiss_help=False, page_patience=0.0)
     not get that popup, and pressing 'HelpButton' where no bubble is showing
     would OPEN one right over the controls the solver needs.
 
-    Returns ``{"parts": int, "problems": [str], "submitted": bool}`` and never
-    raises: a caller that fails on ``problems`` leaves the app on the screen
-    that broke, so the failure screenshot shows it.
+    Evidence comes from the GRADED exam (user, 2026-11-22: the exam is validated
+    from pictures when the run went unwatched, and the pictures must be taken
+    AFTER submitting): one frame of the score as it is awarded, then the review
+    is walked back to page 1 and every page photographed with the game's marks
+    on it. Filed under ``shots_key`` (default: a fresh EXAM play key), which the
+    result carries so the report row can link them.
+
+    Returns ``{"parts": int, "problems": [str], "submitted": bool,
+    "shots_key": str}`` and never raises: a caller that fails on ``problems``
+    leaves the app on the screen that broke, so the failure screenshot shows it.
     """
     from Activities import activitiesDemo as A  # local import breaks circulars
+
+    shots_key = shots_key or activity_runner.play_key("EXAM", level="exam")
+
+    def exam_frame(phase):
+        # Engine-side capture (AltTester renders the game camera), so it works
+        # with the app window in the background. Never raises.
+        activity_runner.activity_frame(altdriver, shots_key, phase)
+
+    def review_counter():
+        try:
+            cur, tot = (int(p) for p in (ui_actions.get_text_by_name(
+                altdriver, "TestNumText") or "").strip().split("/", 1))
+            return cur, tot
+        except Exception:                            # noqa: BLE001
+            return None, None
+
+    def review_walk(total):
+        """After submitting: back to page 1, then one frame per graded page.
+        Never raises; a review that cannot be paged still gets its one frame."""
+        try:
+            cur, tot = review_counter()
+            if cur is None:
+                logging.warning("[Exam] no page counter on the graded exam — one frame of it only")
+                exam_frame("review")
+                return
+            tot = tot or total
+            for _ in range(tot + 2):                 # rewind
+                if cur is None or cur <= 1:
+                    break
+                ui_actions.click_by_name(altdriver, "Prev_Test")
+                time.sleep(1.5)
+                cur, _t = review_counter()
+            shot = set()
+            for _ in range(tot + 2):                 # walk forward, one frame a page
+                cur, _t = review_counter()
+                if cur is None or cur in shot:
+                    break
+                time.sleep(0.8)                      # let the page's marks draw
+                exam_frame(f"review-page-{cur}-of-{tot}")
+                shot.add(cur)
+                if cur >= tot:
+                    break
+                ui_actions.click_by_name(altdriver, "Next_Test")
+                time.sleep(1.5)
+            logging.info(f"[Exam] graded review photographed: pages {sorted(shot)} of {tot}")
+            if len(shot) < tot:
+                logging.warning(f"[Exam] only {len(shot)}/{tot} graded pages could be photographed")
+        except Exception as e:                       # noqa: BLE001 - evidence never fails a run
+            logging.warning(f"[Exam] graded review walk stopped: {e}")
 
     def next_test():
         ui_actions.click_by_name(altdriver, "Next_Test")
@@ -305,8 +361,10 @@ def solve_exam_pages(altdriver, label="", dismiss_help=False, page_patience=0.0)
                 break
         else:
             if submit_and_confirm(current, solver):
+                exam_frame("submitted-score")            # the score stamp: proof it was accepted
                 ui_actions.click_by_name(altdriver, "Collect")
                 time.sleep(5)
+                review_walk(total_pages)
                 ui_actions.click_by_name(altdriver, "BackButton")
                 time.sleep(2)
                 submitted = True
@@ -329,7 +387,7 @@ def solve_exam_pages(altdriver, label="", dismiss_help=False, page_patience=0.0)
                  + (f" for {label}" if label else "")
                  + (f"; problems: {problems}" if problems else ""))
     return {"parts": parts_seen, "total": total_pages,
-            "problems": problems, "submitted": submitted}
+            "problems": problems, "submitted": submitted, "shots_key": shots_key}
 
 
 def solve_exam(altdriver, class_id, lesson_num):
@@ -347,7 +405,8 @@ def solve_exam(altdriver, class_id, lesson_num):
             f"Exam lesson {lesson_num}: the exam level did not open — no icon for it, or "
             f"the tap on its icon left the map on screen (see the input findings).")
     time.sleep(4)
-    result = solve_exam_pages(altdriver, label=f"lesson {lesson_num}")
+    shots_key = activity_runner.play_key("EXAM", level="exam", lesson=lesson_num)
+    result = solve_exam_pages(altdriver, label=f"lesson {lesson_num}", shots_key=shots_key)
 
     dur = f"{int((_dt.now() - _start).total_seconds())}s"
     if result["parts"] == 0:
@@ -363,6 +422,8 @@ def solve_exam(altdriver, class_id, lesson_num):
         "error": "",
         "duration": dur,
         "platform": getattr(altdriver, "platform", "Unknown"),
+        # the page frames (one per solved page + the score), shown with the row
+        **activity_runner.play_fields(shots_key, level="exam"),
     })
     # What the user sees NEXT: the map, still taking touches. Its own row;
     # raises LevelCompletionError (already recorded) when it does not.

@@ -44,8 +44,10 @@ CHECK_INTERVAL = 0.75
 # Clearing a fresh scene's intro: give up after this long ...
 INTRO_TIMEOUT = 25.0
 # ... and count it over once nothing has needed clearing for this long. The
-# bubble scales up a beat AFTER the blocker goes.
-INTRO_QUIET = 1.5
+# bubble scales up a beat AFTER the blocker goes -- but where SceneHints is read
+# there is no such gap (the game flags the talk before it lowers the blocker),
+# so this is only a margin now (1.5 -> 1.0, 2026-11-22).
+INTRO_QUIET = 1.0
 # How long a fresh scene is watched for an intro that has not shown yet.
 ARRIVAL_GRACE = 0.6
 POLL = 0.3
@@ -153,6 +155,11 @@ def on_scene_entered(driver, scene=None, built=False):
 def before_action(driver, target=""):
     """What runs ahead of every wrapped action. Never raises."""
     if not enabled() or getattr(_local, "busy", False) or target in PARROT_CONTROLS:
+        return
+    # A tap the parrot code itself is making (its press reaches here as a bare
+    # driver.tap with no target). Checking now would press the icon a second
+    # time and the first tap would then RESTART the talk (2026-11-22).
+    if instructions_parrot.own_press_active():
         return
     st = _state.setdefault(id(driver), {"scene": None, "checked": 0.0})
     if time.time() - st["checked"] < CHECK_INTERVAL:

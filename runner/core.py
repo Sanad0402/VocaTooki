@@ -1262,6 +1262,11 @@ class RunManager:
             return
         start_screen = StartScreen(driver, utilsdemo=utilsdemo)
         start_screen.login(username, password)
+        # A NEW account is asked its gender over the hub before anything else,
+        # and the popup swallows GO-Map. Let the hub build, then answer it (a
+        # random gender) and back out of the avatar builder to the start screen.
+        utilsdemo.wait_for_start_scene_ready(driver)
+        utilsdemo.handle_gender_select(driver, timeout=8)
         # open_feature, NOT start_screen.go_to_map(): go_to_map taps
         # GO-Map and asserts nothing, so a press the hub swallowed
         # counted as success and every lesson then "ran" against the

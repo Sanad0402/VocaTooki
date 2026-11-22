@@ -5,6 +5,7 @@ reachable as utilsdemo.<name>.
 """
 
 import logging
+import random
 import time
 from alttester import By
 
@@ -147,17 +148,20 @@ AVATAR_BUILDER_SCENE = scene_names.AVATAR_SCENE                  # renamed in 4.
 GENDER_POPUP_TIMEOUT = 20.0
 
 
-def handle_gender_select(altdriver, choose="Male", timeout=GENDER_POPUP_TIMEOUT):
+def handle_gender_select(altdriver, choose=None, timeout=GENDER_POPUP_TIMEOUT):
     """Answer the first-entry "You are" popup and come back. Returns bool.
 
     True when the popup was there and was dealt with, False when this account
     had already answered it — which is not a failure, just not a first entry.
     Never raises: no run should die because a one-off popup moved.
+
+    ``choose`` None picks a gender at random (asked for by the user,
+    2026-11-22): which one does not matter, only that the blocker goes.
     """
     if not ui_actions.wait_for_any(altdriver, (GENDER_POPUP,), timeout=timeout):
         return False                                 # not a first entry
 
-    wanted = choose if choose in GENDER_OPTIONS else GENDER_OPTIONS[0]
+    wanted = choose if choose in GENDER_OPTIONS else random.choice(GENDER_OPTIONS)
     picked = ""
     for option in (wanted,) + GENDER_OPTIONS:        # the asked-for one first
         if ui_actions.find_any(altdriver, option) is not None and ui_actions.press_object(altdriver, option,
@@ -176,7 +180,13 @@ def handle_gender_select(altdriver, choose="Male", timeout=GENDER_POPUP_TIMEOUT)
         if not ui_actions.press_object(altdriver, "BackButton", settle=2.0):
             logging.warning("[Login] could not press Back in the avatar builder")
         scenes.wait_for_scene(altdriver, scene_names.START_SCENE, timeout=20)
+    # One Back is the known route, but keep backing out until the start screen
+    # really shows: everything after this presses start-screen buttons.
     if scenes._current_scene(altdriver) != scene_names.START_SCENE:
+        return_to_start(altdriver)
+    if scenes._current_scene(altdriver) == scene_names.START_SCENE:
+        scenes.wait_for_start_scene_ready(altdriver)
+    else:
         logging.warning(f"[Login] after the gender popup the app is on "
                         f"{scenes._current_scene(altdriver)}, not the start screen")
     return True

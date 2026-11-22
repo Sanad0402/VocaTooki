@@ -131,8 +131,9 @@ ACTIVITY_INTRO_TIMEOUT = 20
 
 # How long nothing may need clearing before the intro counts as over. The bubble
 # can scale up a beat AFTER the blocker goes, so "nothing right now" is not the
-# same as "nothing coming".
-ACTIVITY_INTRO_QUIET = 1.5
+# same as "nothing coming". Where SceneHints is read the game flags the talk
+# before it lowers the blocker, so there is no gap and this is only a margin.
+ACTIVITY_INTRO_QUIET = 1.0
 
 
 # How long an activity is given to fetch its lesson files and build its board.

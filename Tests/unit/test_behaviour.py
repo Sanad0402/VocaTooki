@@ -173,6 +173,63 @@ def test_parrot_guard_decisions(parrot, monkeypatch, setup, up_for, presses):
 _real_dismiss = instructions_parrot.dismiss_help_popup
 
 
+# 2026-11-22: where SceneHints answers IsExplaining(), the game decides. The
+# icon STOPS a talking parrot and STARTS a quiet one, so it is pressed only
+# while the game says it is talking -- once, at once, no waiting for the words.
+@pytest.mark.parametrize("setup, explaining, presses", [
+    (dict(bubble=True), True, ["HelpButton"]),          # talking: one stopping press
+    (dict(bubble=False), True, ["HelpButton"]),         # talk starting, bubble not up yet
+    (dict(bubble=False, blocker=1), False, []),         # intro on its way: never click it
+    (dict(bubble=False), False, []),                    # quiet: a press would START it
+])
+def test_parrot_guard_scene_hints_decisions(parrot, monkeypatch, setup, explaining, presses):
+    world = {"explaining": explaining}
+
+    def press(obj):
+        parrot.presses.append(obj.name)
+        if obj.name == "HelpButton":
+            world["explaining"] = not world["explaining"]       # the game's toggle
+            parrot.bubble = world["explaining"]
+        return True
+
+    monkeypatch.setattr(instructions_parrot, "parrot_explaining", lambda d: world["explaining"])
+    monkeypatch.setattr(ui_actions, "_press", press)
+    for k, v in setup.items():
+        setattr(parrot, k, v)
+    _act(object(), parrot)
+    assert parrot.presses == presses
+    assert world["explaining"] is False                       # never left talking
+
+
+def test_parrot_press_does_not_wake_the_guard(parrot, monkeypatch):
+    """The live 2026-11-22 loop: a stop press is a real screen tap, the tap goes
+    through the guard, and the guard pressed the icon AGAIN before the first tap
+    landed -- so the first tap then restarted the talk."""
+    world = {"explaining": True}
+    driver = object()
+
+    def press(obj):
+        parrot_guard.before_action(driver, "")              # the tap passes the guard
+        parrot.presses.append(obj.name)
+        if obj.name == "HelpButton":
+            world["explaining"] = not world["explaining"]
+        return True
+
+    monkeypatch.setattr(instructions_parrot, "parrot_explaining", lambda d: world["explaining"])
+    monkeypatch.setattr(ui_actions, "_press", press)
+    parrot_guard._state[id(driver)] = {"scene": parrot.scene, "checked": 0.0}
+    assert instructions_parrot.stop_parrot(driver, verify_timeout=0.2) is True
+    assert parrot.presses == ["HelpButton"]
+    assert world["explaining"] is False
+
+
+def test_dismiss_help_popup_never_starts_a_quiet_parrot(parrot, monkeypatch):
+    monkeypatch.setattr(instructions_parrot, "parrot_explaining", lambda d: False)
+    parrot.bubble = False
+    assert instructions_parrot.dismiss_help_popup(object()) is False
+    assert parrot.presses == []
+
+
 def test_parrot_guard_skips_its_own_controls_and_when_paused(parrot):
     parrot.bubble = True
     _act(object(), parrot, target="HelpButton")

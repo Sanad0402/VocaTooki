@@ -50,23 +50,11 @@ def _not_entered(altdriver, class_id, level_name, lesson_num):
 
 
 def solve_lesson_levels(altdriver, class_id, lesson_num):
-    difficulties = [("easy", 0), ("medium", 1), ("hard", 2)]
-    opened = []
-
-    for level_name, diff in difficulties:
-        logging.info(f"[solve_lesson_levels] Solving {level_name} level...")
-
-        if not map_navigation.enter_to_level(altdriver, class_id, lesson_num, type="lesson", difficulty=level_name):
-            _not_entered(altdriver, class_id, level_name, lesson_num)
-            continue
-
-        try:
-            with activity_runner.level_context(lesson_num, level_name):
-                finished = solve_level(altdriver, diff)
-            _after_level(altdriver, level_name, class_id, lesson_num, opened, finished)
-            opened.append(map_navigation.LAST_LEVEL_INDEX)
-        except Exception as e:
-            _level_failed(altdriver, level_name, lesson_num, e)
+    """Full: every level the lesson has, each played 3/2/1 times by difficulty
+    (FULL_FLOWS) -- easy/medium/hard on a normal class, letters x3 +
+    vocabulary x2 on a 3rd-grade letters lesson."""
+    play_lesson_levels(altdriver, class_id, lesson_num, lesson_levels(class_id, lesson_num),
+                       flows_for=lambda name: FULL_FLOWS.get(name, 1))
 
 
 def solve_level(altdriver, difficulty):
@@ -257,46 +245,26 @@ def solve_lessons_express_hard(altdriver, class_id, num_lessons, start_lesson=0)
 
 
 def solve_lesson_levels_express(altdriver, class_id, lesson_num):
-    difficulties = [("easy", 0), ("medium", 1), ("hard", 2)]
-    opened = []
-
-    for level_name, diff in difficulties:
-        logging.info(f"[solve_lesson_levels] Solving {level_name} level...")
-
-        if not map_navigation.enter_to_level(altdriver, class_id, lesson_num, type="lesson", difficulty=level_name):
-            _not_entered(altdriver, class_id, level_name, lesson_num)
-            continue
-
-        try:
-            time.sleep(2)
-            with activity_runner.level_context(lesson_num, level_name):
-                finished = solve_level_express(altdriver, diff)
-            _after_level(altdriver, level_name, class_id, lesson_num, opened, finished)
-            opened.append(map_navigation.LAST_LEVEL_INDEX)
-        except Exception as e:
-            _level_failed(altdriver, level_name, lesson_num, e)
+    """Express / Levels only: every level the lesson has, its list played once."""
+    play_lesson_levels(altdriver, class_id, lesson_num, lesson_levels(class_id, lesson_num),
+                       flows_for=lambda name: 1)
 
 
 def solve_lesson_levels_express_hard(altdriver, class_id, lesson_num):
-    difficulties = [("hard", 2)]
-
-    for level_name, diff in difficulties:
-        logging.info(f"[solve_lesson_levels] Solving {level_name} level...")
-
-        if not map_navigation.enter_to_level(altdriver, class_id, lesson_num, type="lesson", difficulty=level_name):
-            _not_entered(altdriver, class_id, level_name, lesson_num)
-            continue
-
-        try:
-            time.sleep(2)
-            with activity_runner.level_context(lesson_num, level_name):
-                finished = solve_level_express_hard(altdriver, diff)
-            # Only the hard level is played in this mode, so the probe re-opens
-            # the level just finished: that is still a map touch after the gift.
-            _after_level(altdriver, level_name, class_id, lesson_num, opened=(),
-                         finished=finished)
-        except Exception as e:
-            _level_failed(altdriver, level_name, lesson_num, e)
+    """Express-Hard: the lesson's hard level -- or, on a lesson without one (a
+    3rd-grade letters lesson), its hardest level, said out loud in the report."""
+    plan = lesson_levels(class_id, lesson_num)
+    level = hardest_level(plan)
+    if level is None:
+        return
+    if level[0] != "hard":
+        print(f"[INFO] lesson {lesson_num} RESULT: no hard level in this lesson "
+              f"(its levels: {', '.join(n for n, _, _ in plan)}) — Express-Hard played "
+              f"its hardest level, '{level[0]}', instead")
+    # Only one level is played in this mode, so the probe re-opens the level
+    # just finished: that is still a map touch after the gift.
+    play_lesson_levels(altdriver, class_id, lesson_num, [level],
+                       flows_for=lambda name: 1, probe_others=False)
 
 
 # 3rd grade: a lesson is a letters level (map type "character"), then a
@@ -305,6 +273,9 @@ def solve_lesson_levels_express_hard(altdriver, class_id, lesson_num):
 # are easy/medium(/hard) instead, so the levels are read from the class map.
 # (level_name, get_level type, get_level difficulty)
 THIRD_GRADE_LEVELS = [("letters", "letters", -1), ("vocabulary", "lesson", "medium")]
+# A normal class's lesson, and what every mode assumes when the map is unreadable.
+STANDARD_LEVELS = [("easy", "lesson", "easy"), ("medium", "lesson", "medium"),
+                   ("hard", "lesson", "hard")]
 
 
 def third_grade_levels(class_id, lesson_num):
@@ -313,10 +284,22 @@ def third_grade_levels(class_id, lesson_num):
     A letters+vocabulary lesson gives THIRD_GRADE_LEVELS; any other shape gives
     its own easy/medium/hard levels. Falls back to THIRD_GRADE_LEVELS when the
     map cannot be read, so the failure rows still name the levels expected."""
+    return lesson_levels(class_id, lesson_num, fallback=THIRD_GRADE_LEVELS)
+
+
+def lesson_levels(class_id, lesson_num, fallback=STANDARD_LEVELS):
+    """The lesson's playable levels as the CLASS MAP lists them, in map order:
+    [(name, get_level type, get_level difficulty), ...].
+
+    Every mode plays from this (2026-11-22, user: "all modes must work for
+    3rd-grade maps too"): a normal lesson gives easy/medium/hard, a 3rd-grade
+    letters lesson gives letters + vocabulary, 2774's later lessons give their
+    own easy/medium(/hard). Exams, dialogues and reading levels are not levels a
+    mode plays. ``fallback`` when the map cannot be read."""
     try:
         levels = backend_api.get_class_map(class_id, map_id=1)["map"]["levels"][lesson_num]
     except Exception:                                # noqa: BLE001 - network / shape
-        return list(THIRD_GRADE_LEVELS)
+        return list(fallback)
     plan = []
     for lv in levels:
         difficulty = (lv.get("difficulty") or "").lower()
@@ -326,7 +309,61 @@ def third_grade_levels(class_id, lesson_num):
             has_letters = any(x.get("type") == "character" for x in levels)
             name = "vocabulary" if has_letters and difficulty == "medium" else difficulty
             plan.append((name, "lesson", difficulty))
-    return plan or list(THIRD_GRADE_LEVELS)
+    return plan or list(fallback)
+
+
+# How many times Full plays a level's activity list: the game's 3/2/1 rule by
+# difficulty. The letters level is "easy" in the class map, vocabulary "medium".
+FULL_FLOWS = {"easy": 3, "letters": 3, "medium": 2, "vocabulary": 2, "hard": 1}
+
+
+def hardest_level(plan):
+    """Express-Hard's level: the lesson's hard level, else its hardest one
+    (a 3rd-grade letters lesson has no hard level: its vocabulary level)."""
+    for wanted in ("hard", "medium", "vocabulary", "easy", "letters"):
+        for level in plan:
+            if level[0] == wanted:
+                return level
+    return plan[-1] if plan else None
+
+
+def _play_flows(altdriver, flows):
+    """Play the open level's activity list ``flows`` times. True when every
+    flow ran through; each one that raised is its own FAILED row."""
+    ok = True
+    for i in range(flows):
+        logging.info(f"[solve_level] Executing flow {i + 1}/{flows}")
+        try:
+            activity_runner.handle_level_flow(altdriver)
+        except Exception as e:
+            logging.warning(f"[solve_level] Flow {i + 1} failed: {e}")
+            activity_runner.record_failure(altdriver, f"level flow {i + 1}/{flows}", e)
+            ok = False
+    time.sleep(4)
+    return ok
+
+
+def play_lesson_levels(altdriver, class_id, lesson_num, plan, flows_for, probe_others=True):
+    """Enter and play each level of ``plan`` (from lesson_levels), in order.
+    ``flows_for(name)`` = how many times its activity list is played."""
+    opened = []
+    logging.info(f"[solve_lesson_levels] lesson {lesson_num}: playing "
+                 f"{', '.join(name for name, _, _ in plan) or 'no levels'}")
+    for level_name, level_type, difficulty in plan:
+        logging.info(f"[solve_lesson_levels] Solving {level_name} level...")
+        if not map_navigation.enter_to_level(altdriver, class_id, lesson_num,
+                                             type=level_type, difficulty=difficulty):
+            _not_entered(altdriver, class_id, level_name, lesson_num)
+            continue
+        try:
+            time.sleep(2)
+            with activity_runner.level_context(lesson_num, level_name):
+                finished = _play_flows(altdriver, flows_for(level_name))
+            _after_level(altdriver, level_name, class_id, lesson_num,
+                         opened if probe_others else (), finished)
+            opened.append(map_navigation.LAST_LEVEL_INDEX)
+        except Exception as e:
+            _level_failed(altdriver, level_name, lesson_num, e)
 
 
 def solve_lesson_levels_third_grade(altdriver, class_id, lesson_num):

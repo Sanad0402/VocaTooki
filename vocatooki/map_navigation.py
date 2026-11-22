@@ -315,6 +315,12 @@ FEATURE_BUTTON_TIMEOUT = 20
 FEATURE_PRESS_RETRY_AFTER = 10
 
 
+# Before pressing a hub button: a quick look for the first-entry gender popup,
+# which sits over the hub and swallows the press. A look, not a wait -- the
+# long first-entry wait belongs to the login, right after the hub builds.
+GENDER_LOOK_SECONDS = 1.5
+
+
 def open_feature(altdriver, feature, username=None, password=None, timeout=40,
                  skip_pretest=True):
     """Open a start-screen feature by name ("events", "tasks", ...).
@@ -346,6 +352,10 @@ def open_feature(altdriver, feature, username=None, password=None, timeout=40,
         return False
     # A first-run greeting can sit over the hub and eat the press. Clear any
     # blocker we know about before pressing, so the common case needs no retry.
+    # A NEW account's gender popup is one too: answering it detours through
+    # the avatar builder, so wait for the button again once it is back.
+    if login_session.handle_gender_select(altdriver, timeout=GENDER_LOOK_SECONDS):
+        ui_actions.wait_for_any(altdriver, (spec["button"],), timeout=FEATURE_BUTTON_TIMEOUT)
     instructions_parrot.dismiss_screen_blocker(altdriver)
     ui_actions.click_by_name(altdriver, spec["button"])
 
@@ -372,6 +382,7 @@ def open_feature(altdriver, feature, username=None, password=None, timeout=40,
             logging.info(f"[Feature] still on {scene_names.START_SCENE} — the press was "
                          f"swallowed; clearing blockers and pressing "
                          f"'{spec['button']}' again")
+            login_session.handle_gender_select(altdriver, timeout=GENDER_LOOK_SECONDS)
             instructions_parrot.dismiss_screen_blocker(altdriver)
             ui_actions.click_by_name(altdriver, spec["button"])
             retried = True
@@ -477,11 +488,13 @@ def ensure_on_map(altdriver, username=None, password=None, max_rounds=4):
                 return False
             logging.info("[Map Navigation] On the login screen — logging in")
             login_session.login(altdriver, username, password)
+            login_session.handle_gender_select(altdriver)     # first entry only
             time.sleep(2)
             continue
 
         if scenes._current_scene(altdriver) == scene_names.START_SCENE or ui_actions.find_element(altdriver, "GO-Map") is not None:
             logging.info("[Map Navigation] On the start screen — clicking GO-Map")
+            login_session.handle_gender_select(altdriver, timeout=GENDER_LOOK_SECONDS)
             ui_actions.click_by_name(altdriver, "GO-Map")
             time.sleep(12)              # the map scene takes a while to load
             continue
@@ -495,6 +508,7 @@ def ensure_on_map(altdriver, username=None, password=None, max_rounds=4):
         # GO-Map from there is a known-good route to the map.
         if login_session.return_to_start(altdriver):
             logging.info("[Map Navigation] At the start screen — clicking GO-Map")
+            login_session.handle_gender_select(altdriver, timeout=GENDER_LOOK_SECONDS)
             ui_actions.click_by_name(altdriver, "GO-Map")
             time.sleep(12)
             continue

@@ -232,6 +232,46 @@ def tetris(altdriver):
             cur = a
         return cur
 
+    def column_tops(skip=()):
+        """col -> highest occupied row, ignoring the cells in ``skip`` (the
+        falling piece itself)."""
+        tops = {}
+        for (t, x, y) in letters_now():
+            c, r = col(x), row(y)
+            if (c, r) not in skip:
+                tops[c] = max(tops.get(c, -1), r)
+        return tops
+
+    def safe_dump_col(width, filled, anchor, top_row):
+        """Where a wrong piece can land without hurting the word, or None.
+
+        Safe columns are those RIGHT of the word, and word columns whose
+        letter is already BUILT -- the word is read off the bottom row, so a
+        cube stacked above a placed letter changes nothing. Never an unbuilt
+        word column, never the spawn pair (a stack there is read as the
+        falling piece). Right-of-word first, then the lowest stack.
+
+        Needed for long words (2026-11-22): 'conversation' fills cols 0-11 of a
+        13-wide grid, so the old rotation had ONE dump column -- wrong singles
+        stacked it to the ceiling and a wrong duo, two wide, stopped at
+        cols 11-12 over the word's last cell.
+        """
+        Wn, Gn, Rn, sp = len(filled), len(geo["colx"]), len(geo["rowy"]), geo["spawn"]
+        safe = {c for c in range(Gn) if c >= Wn or filled[c]} - {sp, sp + 1}
+        tops = column_tops(skip={(anchor + i, top_row) for i in range(width)})
+        best = None
+        for c in range(Gn - width + 1):
+            span = range(c, c + width)
+            if not all(cc in safe for cc in span):
+                continue
+            top = max(tops.get(cc, -1) for cc in span)
+            if top >= Rn - 3:                     # leave headroom under the spawn row
+                continue
+            key = (0 if c >= Wn else 1, top, -c)
+            if best is None or key < best[0]:
+                best = (key, c)
+        return None if best is None else best[1]
+
     def dump_move(anchor, tc):
         """Open-loop shove of a discarded piece (precision doesn't matter)."""
         shift = tc - anchor
@@ -271,7 +311,29 @@ def tetris(altdriver):
     blank_idx = []
     last_place = time.time()
     DUMP_START = G - 1
+    # A stall must explain itself: nothing pressed for STALL_S -> print what the
+    # solver believes (word, filled, bottom row, piece). Added 2026-11-22 after a
+    # 2m42s silent hang on 'conversation'.
+    STALL_S = 15.0
+    last_act = time.time()
+    last_stall = 0.0
 
+    def stall_report(why):
+        nonlocal last_stall
+        if time.time() - last_act < STALL_S or time.time() - last_stall < STALL_S:
+            return
+        last_stall = time.time()
+        try:
+            board = bottom_row_letters()
+            piece_now = active_piece()
+        except Exception as e:                       # noqa: BLE001
+            board, piece_now = f"unreadable ({e})", None
+        print("   [stall] %.0fs idle (%s): word=%r target=%r filled=%s bottom=%s piece=%s prog=%s"
+              % (time.time() - last_act, why, cur_full, target,
+                 "".join("#" if f else "." for f in (filled if target else [])),
+                 board, piece_now, progress()))
+
+    filled = []
     while time.time() - t0 < RUN_S:
         maybe_recapture()
         G = len(geo["colx"])
@@ -299,6 +361,7 @@ def tetris(altdriver):
                 time.sleep(0.15)
                 continue
             cur_full = full
+            last_act = time.time()
             W = len(target)
             placed = [False] * W
             placed_at = [0.0] * W
@@ -326,11 +389,13 @@ def tetris(altdriver):
                       and mask[blank_idx[j]] != "_") for j in range(W)]
         filled = [placed[j] or mask_fill[j] for j in range(W)]
         if all(filled):
+            stall_report("word built, waiting for the game to advance")
             time.sleep(0.4)
             continue                       # built; wait for the game to advance
 
         piece = active_piece()
         if piece is None:
+            stall_report("no falling piece at the spawn columns")
             time.sleep(0.12)
             continue
         pl, anchor, tr = piece
@@ -359,10 +424,14 @@ def tetris(altdriver):
             print("   place %r cols%d..%d reached%d"
                   % (pl, s, s + len(lt) - 1, reached))
         else:
-            dump_col = DUMP_START + (dump_i % max(1, G - DUMP_START))
-            dump_i += 1
+            dump_col = safe_dump_col(len(pl), filled, anchor, tr)
+            if dump_col is None:                 # no safe spot: the old rotation
+                dump_col = DUMP_START + (dump_i % max(1, G - DUMP_START))
+                dump_i += 1
             dump_move(anchor, dump_col)
             ctl["down"].tap()
+            print("   dump %r -> col%d" % (pl, dump_col))
+        last_act = time.time()
         time.sleep(0.5)
 
     a, b = progress()

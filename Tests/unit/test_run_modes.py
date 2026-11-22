@@ -153,13 +153,41 @@ def test_third_grade_later_lessons_play_their_own_levels(game, lesson, expected)
     assert plays(run(game, "third_grade", "third", lesson)) == expected
 
 
-@pytest.mark.parametrize("mode", ["express_hard", "express", "full", "levels_only"])
-def test_hard_modes_on_a_letters_lesson_fail_and_say_why(game, mode):
-    """No hard level in a 3rd-grade letters lesson: a FAILED row that names the
-    lesson's real levels — never a silent skip, never a pass."""
-    failed = [e for e in run(game, mode, "third", 0) if e[0] == "FAILED"]
-    assert len(failed) == 1
-    assert "no hard level" in failed[0][2] and "letters, medium, exam" in failed[0][2]
+# 2026-11-22 (user: every mode must work on 3rd-grade maps too): the modes play
+# the levels the class map lists. Before, a letters lesson skipped its letters
+# level and failed every easy/medium/hard mode with "no hard level".
+@pytest.mark.parametrize("mode, lesson, expected", [
+    # 2774 lessons 0-33: letters + vocabulary (medium) + exam
+    ("express_hard", 0, ["medium x1"]),                       # its hardest level
+    ("express", 0, ["letters x1", "medium x1", "exam"]),
+    ("full", 0, ["letters x3", "medium x2", "exam"]),
+    ("levels_only", 0, ["letters x1", "medium x1"]),
+    ("exam_only", 0, ["exam"]),
+    # 2774 lessons 34-38: easy + medium + exam, no hard
+    ("express_hard", 1, ["medium x1"]),
+    ("express", 1, ["easy x1", "medium x1", "exam"]),
+    ("full", 1, ["easy x3", "medium x2", "exam"]),
+    ("levels_only", 1, ["easy x1", "medium x1"]),
+    # 2774 lessons 39-43: the full trio
+    ("express_hard", 2, ["hard x1"]),
+    ("full", 2, ["easy x3", "medium x2", "hard x1", "exam"]),
+])
+def test_every_mode_plays_a_third_grade_lessons_own_levels(game, mode, lesson, expected):
+    trace = run(game, mode, "third", lesson)
+    assert plays(trace) == expected
+    assert not [e for e in trace if e[0] == "FAILED"]
+
+
+def test_full_on_a_letters_lesson_files_letters_and_vocabulary(game):
+    trace = run(game, "full", "third", 0)
+    assert [e[1] for e in trace if e[0] == "level done"] == ["letters", "vocabulary"]
+    assert trace[-1] == ("exam solved",)
+
+
+def test_express_hard_says_when_it_plays_a_level_that_is_not_hard(game, capsys):
+    run(game, "express_hard", "third", 0)
+    out = capsys.readouterr().out
+    assert "RESULT: no hard level" in out and "'vocabulary'" in out
 
 
 def test_exam_only_on_third_grade(game):

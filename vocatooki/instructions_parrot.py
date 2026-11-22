@@ -4,11 +4,47 @@ Moved out of Utilities/utilsdemo.py unchanged (2026-09-22); every name is still
 reachable as utilsdemo.<name>.
 """
 
+import contextlib
 import logging
+import threading
 import time
 from alttester import By
 
 from vocatooki import ui_actions
+
+
+# ---- the parrot's OWN presses must never wake the parrot guard -----------------
+# A press here is a real screen tap, and every screen tap goes through the guard
+# (parrot_guard wraps driver.tap). Called from outside the guard -- e.g. by
+# clear_activity_intro -- the guard then ran its own check BEFORE the tap landed,
+# saw the parrot still talking and pressed HelpButton itself; the original tap
+# then landed on a QUIET parrot and started the talk again. Live 2026-11-22:
+# MEMMORY_CARDS and MISSING_BUBBLE looped stop/restart for the whole 20s.
+_own = threading.local()
+
+
+def own_press_active():
+    """True while this module is pressing a parrot control (the guard stands aside)."""
+    return getattr(_own, "depth", 0) > 0
+
+
+@contextlib.contextmanager
+def _own_press():
+    _own.depth = getattr(_own, "depth", 0) + 1
+    try:
+        yield
+    finally:
+        _own.depth -= 1
+
+
+def _press_parrot(obj):
+    with _own_press():
+        return ui_actions._press(obj)
+
+
+def _tap_empty_parrot(altdriver):
+    with _own_press():
+        return ui_actions.tap_empty_area(altdriver)
 
 
 # The text node inside the parrot's bubble. The parrot SPEAKS its instructions
@@ -96,6 +132,105 @@ TEXT_SETTLE = 1.5
 READ_SETTLE = 0.8
 
 
+# ---- the game's own answer: SceneHints.IsExplaining() -------------------------
+# Read off the game source (voca_tooki_infra/Scripts/Character/SceneHints.cs)
+# and verified live 2026-11-22. Every screen with a parrot carries a SceneHints;
+# HelpButton calls its ShowCharacterAndRepeat(isClick), which
+#   * while IsExplaining() is True  -> HideCharacterAndStop(): the talk, its
+#     audio and its bubble all stop at once (measured: gone in 0.43s, and the
+#     game unfrozen -- Time.timeScale is 0 for as long as the parrot talks);
+#   * while it is False             -> STARTS the talk again (the toggle trap).
+# So the icon is pressed only while the game itself says the parrot is talking,
+# and one press ends it: no waiting for the words to type out.
+#
+# `BlockScreenWithoutClick` is an Image + GraphicRaycaster with NO click
+# handler: a scene's first visit raises it while the board loads, and the game
+# lowers it itself when the talk starts (SceneHints.PlayHintIntro). Up = the
+# intro is ON ITS WAY; clicking it does nothing.
+SCENE_HINTS = "SceneHints"
+SCENE_HINTS_COMPONENT = "com.kideo.learn.english.SceneHints"
+SCENE_HINTS_ASSEMBLY = "Assembly-CSharp"
+# How long a stop press gets to take effect before it counts as not taken.
+STOP_VERIFY = 2.0
+# The blocker normally goes within a board's load. Only past this is it knocked
+# (the pre-2026-11-22 behaviour), in case a build ever wires a click to it.
+BLOCKER_PATIENCE = 10.0
+# A quiet parrot whose bubble is still shown is mid hide-tween (0.25s in the
+# game). Past this the bubble is not the SceneHints talk and the old route runs.
+HIDE_GRACE = 2.0
+
+
+def parrot_explaining(altdriver):
+    """True while the parrot is talking, False when it is quiet, None when the
+    screen has no readable SceneHints (the caller then uses the old reading).
+    Never raises."""
+    try:
+        holders = altdriver.find_objects(By.COMPONENT, SCENE_HINTS)
+    except Exception:                                # noqa: BLE001
+        return None
+    for obj in holders or ():
+        try:
+            answer = obj.call_component_method(SCENE_HINTS_COMPONENT, "IsExplaining",
+                                               SCENE_HINTS_ASSEMBLY, parameters=[])
+        except Exception:                            # noqa: BLE001
+            continue
+        return answer is True or str(answer).strip().lower() == "true"
+    return None
+
+
+def stop_parrot(altdriver, verify_timeout=STOP_VERIFY):
+    """End the parrot's talk with ONE press of its icon. Returns True when the
+    game reports it quiet afterwards.
+
+    Presses only while IsExplaining() is True -- the one state in which the
+    icon stops the talk instead of starting it -- and re-reads before any
+    further press, so it can never toggle the parrot back on.
+    """
+    if parrot_explaining(altdriver) is not True:
+        return False
+    icon = ui_actions.find_any(altdriver, "HelpButton")
+    if icon is None or not _press_parrot(icon):
+        logging.warning("[Parrot] the parrot is talking but its icon 'HelpButton' "
+                        "could not be pressed")
+        return False
+    start = time.time()
+    while time.time() - start < verify_timeout:
+        if parrot_explaining(altdriver) is False:
+            logging.info(f"[Parrot] stopped the parrot's talk with 'HelpButton' "
+                         f"({time.time() - start:.1f}s)")
+            return True
+        time.sleep(0.15)
+    logging.warning(f"[Parrot] pressed 'HelpButton' but the parrot was still talking "
+                    f"after {verify_timeout:.0f}s")
+    return False
+
+
+def _observe_scene_hints(altdriver, st, explaining):
+    """observe() on a screen whose SceneHints can be read. True while the parrot
+    is in the way (talking, about to talk, or still hiding its bubble)."""
+    now = time.time()
+    if explaining:
+        stop_parrot(altdriver)
+        st.update(blocker_since=None, hiding_since=None)
+        return True
+    if ui_actions.find_any(altdriver, SCREEN_BLOCKER) is not None:
+        st["blocker_since"] = st.get("blocker_since") or now
+        if now - st["blocker_since"] >= BLOCKER_PATIENCE:
+            dismiss_screen_blocker(altdriver, tries=1, settle=0.3)
+            st["blocker_since"] = now
+        return True                                  # the intro is on its way
+    st["blocker_since"] = None
+    if parrot_bubble_shown(altdriver) is True:
+        st["hiding_since"] = st.get("hiding_since") or now
+        if now - st["hiding_since"] < HIDE_GRACE:
+            return True                              # the bubble is tweening away
+        st["hiding_since"] = None
+        dismiss_help_popup(altdriver, allow_tap=True)
+        return True
+    st["hiding_since"] = None
+    return False
+
+
 def parrot_state(altdriver):
     """One read of the parrot: {'blocker': bool, 'shown': True/False/None, 'text': str}."""
     shown = parrot_bubble_shown(altdriver)
@@ -121,7 +256,14 @@ def observe(altdriver, st, blocker_tries=1, blocker_settle=0.3):
          it normally hides itself, and only when it has outstayed
          BUBBLE_PATIENCE (counted from when it finished, or from when it
          appeared if it has no words) is the icon pressed.
+
+    All of that is the FALLBACK. A screen whose SceneHints can be read is
+    answered by the game itself (_observe_scene_hints): a talking parrot is
+    stopped at once with one icon press, a raised blocker is waited out.
     """
+    explaining = parrot_explaining(altdriver)
+    if explaining is not None:
+        return _observe_scene_hints(altdriver, st, explaining)
     now = time.time()
     busy = bool(dismiss_screen_blocker(altdriver, tries=blocker_tries, settle=blocker_settle))
     if busy:
@@ -202,8 +344,17 @@ def dismiss_help_popup(altdriver, settle=0.4, verify_timeout=3.0, allow_tap=True
     Every exam page opens with a bubble ("All you have to do is drag the ...")
     that TYPES ITSELF OUT, so waiting for it to finish costs seconds on every
     page -- the solver can start the moment it is gone.
+
+    Where the game can say whether the parrot is talking (SceneHints), that
+    answer decides: talking -> one stopping press; quiet with no bubble ->
+    nothing to do (a press would START the talk).
     """
+    explaining = parrot_explaining(altdriver)
+    if explaining is True:
+        return stop_parrot(altdriver)
     shown = parrot_bubble_shown(altdriver)
+    if explaining is False and shown is not True:
+        return False
     if shown is False:
         logging.debug("[Help] no instruction bubble on screen — nothing to "
                       "dismiss (pressing 'HelpButton' here would OPEN one)")
@@ -226,7 +377,7 @@ def dismiss_help_popup(altdriver, settle=0.4, verify_timeout=3.0, allow_tap=True
     # 2026-09-22) — when there is no icon, or pressing it left the bubble up.
     pressed = False
     obj = ui_actions.find_any(altdriver, "HelpButton")
-    if obj is not None and ui_actions._press(obj):
+    if obj is not None and _press_parrot(obj):
         pressed = True
         if gone():
             logging.info("[Help] closed the instruction bubble via 'HelpButton'")
@@ -238,7 +389,7 @@ def dismiss_help_popup(altdriver, settle=0.4, verify_timeout=3.0, allow_tap=True
     # toggles, so an unreadable bubble may already be closed.
     if allow_tap and (not pressed or shown is True) \
             and parrot_bubble_shown(altdriver) is not False \
-            and ui_actions.tap_empty_area(altdriver) and gone():
+            and _tap_empty_parrot(altdriver) and gone():
         logging.info("[Help] dismissed the instruction bubble by tapping an empty "
                      "point" + (" (the icon did not close it)" if pressed
                                 else " (no 'HelpButton' on this screen)"))
@@ -271,7 +422,7 @@ def dismiss_screen_blocker(altdriver, tries=3, settle=1.0):
         blocker = ui_actions.find_any(altdriver, SCREEN_BLOCKER)
         if blocker is None:
             break
-        if not ui_actions._press(blocker):
+        if not _press_parrot(blocker):
             break
         dismissed = True
         logging.info(f"[Activity] clicked '{SCREEN_BLOCKER}' away (the parrot's bubble)")
