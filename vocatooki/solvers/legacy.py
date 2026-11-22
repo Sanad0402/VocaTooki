@@ -52,7 +52,7 @@ def Cards(altdriver, lang="en-US", max_rounds=8):
             altdriver.find_object(By.NAME, "ExitButton").click()
             print("[INFO] Cards activity complete")
             return
-        except:
+        except Exception:
             print("[INFO] Waiting for final feedback...")
             time.sleep(0.5)
 

@@ -37,12 +37,12 @@ def bubbels_activity_3rd(altdriver, max_rounds=10):
             text = None
             try:
                 text = bubble.get_component_property("com.kideo.learn.english.LettersBubble", "alphabet.letter", "Assembly-CSharp")
-            except:
+            except Exception:
                 pass
             if not text:
                 try:
                     text = bubble.get_component_property("com.kideo.learn.english.LettersBubble", "alphabet.word", "Assembly-CSharp")
-                except:
+                except Exception:
                     continue
 
             if text:
@@ -52,7 +52,7 @@ def bubbels_activity_3rd(altdriver, max_rounds=10):
                         bubble.click()
                         found_match = True
                         logging.debug(f"[Bubbles] Clicked on bubble with text: {text}")
-                    except:
+                    except Exception:
                         logging.warning(f"[Bubbles] Failed to click bubble with text: {text}")
 
         if not found_match:

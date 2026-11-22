@@ -66,7 +66,7 @@ def turtle_island(altdriver):
             return set(int(x) for x in true_order)
         try:
             return {int(true_order)}
-        except:
+        except Exception:
             return set()
 
     def dist_to_allowed(pos, allowed):
@@ -122,7 +122,7 @@ def turtle_island(altdriver):
                     print(f"[action] removing {t.name} (false letter)")
                     t.tap()
                     time.sleep(2)
-            except:
+            except Exception:
                 pass
 
         # swap loop
@@ -145,7 +145,7 @@ def turtle_island(altdriver):
                         "turtleLetter.trueOrders", "Assembly-CSharp"
                     )
                     true_order = parse_true_order(true_raw)
-                except:
+                except Exception:
                     true_order = None
 
                 allowed = as_allowed_set(true_order)
@@ -154,7 +154,7 @@ def turtle_island(altdriver):
                 try:
                     pos = t.get_screen_position()
                     x = pos["x"] if isinstance(pos, dict) else getattr(pos, "x", pos[0])
-                except:
+                except Exception:
                     x = 999999
 
                 info_list.append({

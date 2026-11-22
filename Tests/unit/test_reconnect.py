@@ -249,3 +249,28 @@ def test_the_status_dot_does_not_probe_altTester_during_a_run(monkeypatch):
     monkeypatch.setattr(run_panel.manager, "state", "idle")
     client.get("/api/preflight?host=127.0.0.1&port=13000")
     assert probes == [1]
+
+
+def test_stop_unwinds_a_retry_loop_at_once(panel):
+    """A helper that retries until its own deadline, catching every Exception
+    (open_feature: 40s), used to keep the run alive that long after Stop."""
+    import time as _t
+    rm, cfg, calls, conn = panel
+    reached_end = []
+
+    def stubborn(mp, drv, cid, lesson):
+        rm.state = "running"
+        rm.stop()                                    # Stop pressed mid-step
+        deadline = _t.time() + 30
+        while _t.time() < deadline:
+            try:
+                raise alt_exc.ConnectionError("Connection closed")
+            except Exception:                        # noqa: BLE001 - what the helpers do
+                pass
+            _t.sleep(0.5)
+        reached_end.append(lesson)                   # must never get here
+    MODES["fake"] = dict(MODES["fake"], run=stubborn)
+    started = _t.time()
+    rm._run(cfg)
+    assert _t.time() - started < 5
+    assert rm.state == "stopped" and reached_end == []

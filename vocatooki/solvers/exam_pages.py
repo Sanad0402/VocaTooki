@@ -278,41 +278,128 @@ def exam_spelling(altdriver):
     print("[INFO] exam_spelling completed")
 
 
-def exam_multiple_choice(altdriver):
-    """Clicks toggle by index across all questions using pre-collected toggle lists."""
+_MC_TEMPLATES = ("QuestionTemplate(Clone)", "QuestionTemplate_RTL(Clone)", "KL_QuestionTemplate(Clone)")
+_TOGGLE = "UnityEngine.UI.Toggle"
 
-    # --- Find all question templates ---
-    questions = altdriver.find_objects(By.NAME, 'QuestionTemplate(Clone)')
-    if not questions:
-        questions = altdriver.find_objects(By.NAME, 'QuestionTemplate_RTL(Clone)')
-    if not questions:
-        questions = altdriver.find_objects(By.NAME, 'KL_QuestionTemplate(Clone)')
+
+def _toggle_on(toggle):
+    """The Toggle's isOn, re-read from the app; None when unreadable."""
+    try:
+        return bool(toggle.get_component_property(_TOGGLE, "isOn", "UnityEngine.UI"))
+    except Exception:                                # noqa: BLE001
+        return None
+
+
+def _mc_scroll(altdriver, delta):
+    """Nudge the exam list by ``delta`` (normalized; + = up). False when it cannot."""
+    try:
+        view = altdriver.find_object(By.NAME, "Scroll View")
+        pos = float(view.get_component_property("UnityEngine.UI.ScrollRect",
+                                                "verticalNormalizedPosition", "UnityEngine.UI"))
+        new = max(0.0, min(1.0, pos + delta))
+        if abs(new - pos) < 1e-4:
+            return False                             # already at that end
+        view.set_component_property("UnityEngine.UI.ScrollRect", "verticalNormalizedPosition",
+                                    "UnityEngine.UI", new)
+        time.sleep(0.35)
+        return True
+    except Exception:                                # noqa: BLE001 - no scroll view on this page
+        return False
+
+
+def _bring_into_reach(altdriver, toggle, steps=12):
+    """Scroll until a finger at the toggle would actually hit it. Returns the
+    refreshed toggle and whether it is reachable.
+
+    Before the screen-first presses (2026-10-06) the toggle was clicked as an
+    OBJECT, wherever it was. A tap needs it on screen and on top: below the
+    fold it is off screen (y < 0), and at the bottom edge the exam's
+    'Notebook' frame covers it -- the tap went to the frame and the answer was
+    silently not given (user: "sometimes the click on the multiple choice exam
+    missed")."""
+    try:
+        height = float(altdriver.get_application_screensize()[1])
+    except Exception:                                # noqa: BLE001
+        height = 0.0
+    for _ in range(steps):
+        point = ui_actions._live_position(toggle)
+        if point is None:
+            return toggle, False
+        hit = ui_actions.what_is_at(altdriver, point)
+        if hit is not None and ui_actions._reaches(hit, toggle):
+            return toggle, True
+        # Below the middle of the screen -> the content must move up, i.e.
+        # the list scrolls DOWN (verticalNormalizedPosition decreases).
+        delta = -0.12 if (height and point[1] < height / 2) else 0.12
+        if not _mc_scroll(altdriver, delta):
+            break
+        try:
+            toggle = toggle.update_object()
+        except Exception:                            # noqa: BLE001
+            pass
+    return toggle, False
+
+
+def _question_toggle(question, index, fallback):
+    """This question's own Toggle<index>; the global list position only as a fallback."""
+    try:
+        return question.find_object_from_object(By.NAME, f"Toggle{index}")
+    except Exception:                                # noqa: BLE001
+        return fallback
+
+
+def exam_multiple_choice(altdriver, attempts=3):
+    """Choose the right answer of every question -- verified, one by one.
+
+    For each question: its answer index (ContextWithMissingWordQuestion.
+    answerIndex), ITS OWN Toggle<index>, scrolled into reach, tapped, and then
+    read back: the Toggle must be ON. A tap that did not take is retried; a
+    question that never takes is reported, not passed over."""
+    questions = []
+    for name in _MC_TEMPLATES:
+        questions = altdriver.find_objects(By.NAME, name)
+        if questions:
+            break
     if not questions:
         raise Exception("[ERROR] No question templates found in the scene.")
 
-    correct_indexes = []
-
-    # Step 1: Get correct index for each question
-    for q in questions:
-        index = q.get_component_property("ContextWithMissingWordQuestion", "answerIndex", "Assembly-CSharp")
-        correct_indexes.append(index)
-
-    # Step 2: Get all toggles globally (lists)
-    toggles0 = altdriver.find_objects(By.NAME, 'Toggle0')
-    toggles1 = altdriver.find_objects(By.NAME, 'Toggle1')
-    toggles2 = altdriver.find_objects(By.NAME, 'Toggle2')
-    toggles3 = altdriver.find_objects(By.NAME, 'Toggle3')
-
-    toggle_lists = [toggles0, toggles1, toggles2, toggles3]
-
-    # Step 3: Click correct toggle per question
-    for i, correct_index in enumerate(correct_indexes):
+    globals_by_index = [altdriver.find_objects(By.NAME, f"Toggle{k}") for k in range(4)]
+    missed = []
+    for i, q in enumerate(questions):
         try:
-            target_toggle = toggle_lists[correct_index][i]
-            target_toggle.click()
-            print(f"[INFO] Question {i+1}: Clicked Toggle{correct_index}[{i}]")
-        except Exception as e:
-            print(f"[ERROR] Question {i+1}: Failed to click Toggle{correct_index}[{i}] - {e}")
+            index = int(q.get_component_property("ContextWithMissingWordQuestion",
+                                                 "answerIndex", "Assembly-CSharp"))
+        except Exception as e:                       # noqa: BLE001
+            print(f"[ERROR] Question {i+1}: no answer index - {e}")
+            missed.append(i + 1)
+            continue
+        fallback = globals_by_index[index][i] if i < len(globals_by_index[index]) else None
+        toggle = _question_toggle(q, index, fallback)
+        if toggle is None:
+            print(f"[ERROR] Question {i+1}: no Toggle{index}")
+            missed.append(i + 1)
+            continue
+
+        chosen = False
+        for attempt in range(1, attempts + 1):
+            toggle, reachable = _bring_into_reach(altdriver, toggle)
+            if not reachable:
+                print(f"[WARN] Question {i+1}: Toggle{index} could not be scrolled into reach "
+                      f"(attempt {attempt}) -- tapping where it is")
+            ui_actions._press(toggle, altdriver)
+            time.sleep(0.3)
+            if _toggle_on(toggle) is not False:      # ON, or unreadable: nothing more to prove
+                chosen = True
+                break
+            print(f"[WARN] Question {i+1}: Toggle{index} is still OFF after tap {attempt}")
+        if chosen:
+            print(f"[INFO] Question {i+1}: chose Toggle{index}")
+        else:
+            missed.append(i + 1)
+
+    if missed:
+        raise AssertionError(f"multiple choice: the answer did not register for question(s) "
+                             f"{missed}")
 
 
 # Example of how to run the script:

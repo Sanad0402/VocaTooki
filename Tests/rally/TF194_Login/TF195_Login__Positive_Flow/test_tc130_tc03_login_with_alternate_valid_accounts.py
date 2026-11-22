@@ -11,8 +11,8 @@ Description:
 
 import time
 import pytest
-from Pages.LoginPage import LoginPage
-from Pages.StartScreen import StartScreen
+from Pages.login_page import LoginPage
+from Pages.start_screen import StartScreen
 
 # Rally test case ID (for sync and maintenance)
 TC_ID = "TC130"

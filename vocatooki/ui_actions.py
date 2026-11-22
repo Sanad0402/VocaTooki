@@ -101,7 +101,7 @@ def get_text_by_path(altdriver, path):
 def find_element(altdriver, name):
     try:
         return altdriver.find_object(By.NAME, name)
-    except:
+    except Exception:
         return None
 
 

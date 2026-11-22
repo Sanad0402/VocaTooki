@@ -86,8 +86,13 @@ class _SkipToLessons(Exception):
     """Login done by a game with no separate map step -- go straight to the lessons."""
 
 
-class _StopRun(Exception):
-    """Raised internally to unwind the run loop when the user clicks Stop."""
+class _StopRun(BaseException):
+    """Raised internally to unwind the run loop when the user clicks Stop.
+
+    A BaseException ON PURPOSE: the framework's polling loops catch
+    ``Exception`` and keep trying until their own deadline (open_feature: 40s),
+    so a Stop that only cut the connection left the run spinning on a dead
+    driver for that long (user, 2026-10-13: "it takes time to stop")."""
 
 
 def _silence_alttester_logging():
@@ -864,11 +869,20 @@ class RunManager:
         import time as _timemod
         _orig_sleep = _timemod.sleep
 
+        run_thread = threading.current_thread()
+        unwinding = {"done": False}
+
         def _interruptible_sleep(secs):
             rem = float(secs)
             while rem > 0 and not self._stopped():
                 _orig_sleep(0.2 if rem > 0.2 else rem)
                 rem -= 0.2
+            # Stop pressed: unwind the RUN thread at its next wait instead of
+            # letting a retry loop poll the cut connection until its deadline.
+            # Only this thread -- Flask's and the websocket's sleep here too.
+            if self._stopped() and not unwinding["done"]                     and threading.current_thread() is run_thread:
+                unwinding["done"] = True             # once: the reports may sleep
+                raise _StopRun()
         _timemod.sleep = _interruptible_sleep
 
         driver = None

@@ -20,7 +20,7 @@ def translation_wiz(altdriver):
         try:
             sentence = altdriver.find_object(By.NAME, 'ContextTranslationWizQuiz(Clone)')\
                 .get_component_property('com.kideo.learn.english.ContextBuilderQuiz', 'correctAnswer_', 'Assembly-CSharp')
-        except:
+        except Exception:
             sentence = altdriver.find_object(By.NAME, 'KL_ContextTranslationWizQuiz(Clone)')\
                 .get_component_property('com.kideo.learn.english.ContextBuilderQuiz', 'correctAnswer_', 'Assembly-CSharp')
         words_in_order = sentence.split(' ')

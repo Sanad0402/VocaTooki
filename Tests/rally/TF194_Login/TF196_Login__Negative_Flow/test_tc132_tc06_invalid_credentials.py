@@ -10,7 +10,7 @@ Description:
 """
 
 import time
-from Pages.LoginPage import LoginPage
+from Pages.login_page import LoginPage
 
 # Rally test case ID (for sync and maintenance)
 TC_ID = "TC132"
