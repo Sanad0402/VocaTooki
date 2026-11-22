@@ -67,9 +67,118 @@ _VT_ENV_AT_IMPORT = {k: os.environ.get(k)
                      for k in ("VT_DATA_API", "VT_DATA_API_HOSTS", "VT_TASKS_API")}
 
 
+# While "auto": the server the APP itself was routed to at login, once read
+# (follow_app_backend). None until then, and reset by set_backend().
+_AUTO_FOLLOWED = None
+
+
 def current_backend():
     """The backend this process was pointed at: a VT_BACKENDS key, or 'auto'."""
     return _VT_BACKEND
+
+
+def followed_backend():
+    """The app's own server that "auto" is following, or None."""
+    return _AUTO_FOLLOWED
+
+
+def _backend_name(base):
+    """'https://vtbe2027.vocatooki.com' -> 'vtbe2027' (a known key, or the host's first label)."""
+    for key, url in VT_BACKENDS.items():
+        if url.rstrip("/").rsplit("/data", 1)[0].rstrip("/") == base:
+            return key
+    from urllib.parse import urlparse
+    host = urlparse(base).hostname or base
+    return host.split(".")[0]
+
+
+_USER_BACKEND = {}      # username -> backend URL, once the central login answered
+
+
+def user_backend(username, password):
+    """The server a user belongs to, asked of the CENTRAL login, or '' (2026-11-22).
+
+    The login the app itself does (login.vocatooki.com/access/auth, VT_LOGIN_URL)
+    answers with the user's ``backend`` -- the same value the app then routes to
+    (AppInfo.ActiveUser.backend). Asked BEFORE anything else, so even a class
+    map read before the app logs in comes from the user's own server; the same
+    class id and user id exist on several servers as different classes/people.
+    Like the app, a bare name is retried as ``<name>@vocatooki.com``.
+    """
+    if not username or not password:
+        return ""
+    if username in _USER_BACKEND:
+        return _USER_BACKEND[username]
+    # Where the app logs a STUDENT in: the central server's /data/authenticate
+    # (UserLoginWrapper -> PlayerActivityWrapper.Authentication, after
+    # RestoreServerUrl), with no game set. The staff login (VT_LOGIN_URL)
+    # answered for the .env staff account but named no server for a student
+    # (vt374502, 2026-11-22), so it is only the fallback.
+    central = _VT_DATA_API_DEFAULT.rstrip("/")
+    logins = [(f"{central}/authenticate", ""),
+              (os.getenv("VT_LOGIN_URL") or "https://login.vocatooki.com/access/auth",
+               os.getenv("VT_GAME") or "vt")]
+    names = [username] + ([] if "@" in username else [f"{username}@vocatooki.com"])
+    for url, game in logins:
+        for name in names:
+            try:
+                r = requests.post(url, json={"username": name, "email": name,
+                                             "password": password, "game": game}, timeout=20)
+                if r.status_code >= 400:
+                    continue
+                backend = str((r.json() or {}).get("backend") or "").strip()
+            except Exception as e:                   # noqa: BLE001 - offline / odd reply
+                logging.info(f"[Backend] could not ask {url} which server {username} is on: {e}")
+                continue
+            if backend.startswith("http"):
+                _USER_BACKEND[username] = backend
+                return backend
+    logging.info(f"[Backend] the login named no server for {username}")
+    return ""
+
+
+def follow_app_backend(app_url, who=""):
+    """Point every call at the server the APP is using for this login. Returns its name.
+
+    Why (2026-11-22): the same class id AND the same user id exist on several
+    servers as different classes/users -- class 4211 is a 3rd-grade class on
+    green and a normal one on vtbe2027; user 51821 is two different people. The
+    old "auto" asked the hosts in turn and took the first that answered, so it
+    could serve a run somebody else's map. get-user-state carries no server
+    either. The one reliable source is the app: the login response routes each
+    user to their own backend (AppInfo.ActiveUser.backend), read live after
+    every login.
+
+    "auto" adopts it -- a server missing from VT_BACKENDS is added under its
+    host name, so a new region needs no code change. A run PINNED to another
+    backend is not switched (the user chose it); the mismatch is logged loudly.
+    """
+    global VT_DATA_API, VT_TASKS_API, _AUTO_FOLLOWED
+    base = str(app_url or "").strip().rstrip("/")
+    if base.endswith("/data"):
+        base = base[:-len("/data")]
+    if not base.startswith("http"):
+        return None
+    name, data = _backend_name(base), base + "/data"
+    if backend_pinned():
+        if VT_BACKENDS.get(_VT_BACKEND, "").rstrip("/") != data:
+            logging.warning(f"[Backend] the run is pinned to '{_VT_BACKEND}' but the app put "
+                            f"{who or 'this user'} on '{name}' ({base}) — class maps and user "
+                            f"data will come from the WRONG server; pick '{name}' or auto")
+        return _VT_BACKEND
+    if name not in VT_BACKENDS:
+        VT_BACKENDS[name] = data
+        logging.info(f"[Backend] '{name}' ({base}) is not in the known list — added")
+    os.environ["VT_DATA_API"] = data
+    os.environ.pop("VT_DATA_API_HOSTS", None)
+    os.environ["VT_TASKS_API"] = data
+    VT_DATA_API = VT_TASKS_API = data
+    if _AUTO_FOLLOWED != name:
+        _CLASS_MAP_HOST.clear()
+        logging.info(f"[Backend] auto -> '{name}' ({data}): the app's own server"
+                     + (f" for {who}" if who else ""))
+    _AUTO_FOLLOWED = name
+    return name
 
 
 def backend_pinned():
@@ -86,8 +195,9 @@ def set_backend(name):
     import time. Also clears the per-class host memo, or a class resolved under
     the previous backend would keep its old host. Returns the name applied.
     """
-    global _VT_BACKEND, VT_DATA_API, VT_TASKS_API
+    global _VT_BACKEND, VT_DATA_API, VT_TASKS_API, _AUTO_FOLLOWED
     _os = os
+    _AUTO_FOLLOWED = None
     key = (name or VT_BACKEND_AUTO).strip().lower()
     if key != VT_BACKEND_AUTO and key not in VT_BACKENDS:
         raise ValueError(f"unknown backend '{name}' — choose one of "

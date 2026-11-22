@@ -9,7 +9,7 @@ import random
 import time
 from alttester import By
 
-from vocatooki import guest_flow, map_navigation, scene_names, scenes, ui_actions
+from vocatooki import backend_api, guest_flow, map_navigation, scene_names, scenes, ui_actions
 
 
 def login(altdriver, username=None, password=None, timeout=30):
@@ -43,6 +43,25 @@ def login(altdriver, username=None, password=None, timeout=30):
     altdriver.wait_for_object(By.NAME, "PasswordInputField", enabled=True).set_text(password)
     altdriver.wait_for_object(By.NAME, "LoginButton").click()
     time.sleep(7)
+    # "auto" follows the server the app routed THIS user to (see
+    # backend_api.follow_app_backend): ids collide across servers.
+    backend_api.follow_app_backend(app_backend(altdriver), who=username)
+
+
+def app_backend(altdriver):
+    """The server the app is using for the logged-in user, or '' when unreadable.
+
+    The login response routes each user to their backend; the app keeps it on
+    AppInfo.Instance.ActiveUser.backend and in Config.serverUrl (AppInfo.cs).
+    """
+    for prop in ("Instance.ActiveUser.backend", "Instance.Config.serverUrl"):
+        try:
+            value = altdriver.get_static_property("AppInfo", prop, "Assembly-CSharp")
+        except Exception:                            # noqa: BLE001 - not logged in / old build
+            continue
+        if value and str(value).startswith("http"):
+            return str(value)
+    return ""
 
 
 def return_to_start(altdriver, max_steps=10):
@@ -269,6 +288,7 @@ def ensure_logged_in(altdriver, username, password):
     global _LAST_LOGIN_USER
     if _LAST_LOGIN_USER == username and not scenes._login_screen_visible(altdriver):
         logging.info(f"[Login] already logged in as {username} — skipping login")
+        backend_api.follow_app_backend(app_backend(altdriver), who=username)
         return
     login(altdriver, username, password)
     # A brand-new user is asked which avatar they are before anything else, and

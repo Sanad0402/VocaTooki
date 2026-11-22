@@ -349,10 +349,108 @@ def wait_for_activity_result(altdriver, timeout=25, poll=1.0):
     return False
 
 
+# 3rd-grade letters activities are played as THREE ENTRIES from the activity
+# list: the game does not move on to the next part by itself -- the player goes
+# back and opens the activity again (the 2nd entry holds two inner rounds,
+# which the solver plays until the game's result popup). PASSED only when all
+# entries ended with the game's result, each with its own evidence frame
+# (user, 2026-11-22).
+MULTI_ENTRY_ACTIVITIES = {"LETTERS_SEARCH": 3, "LETTERS_BUBBLES": 3, "LETTERS_SORTING": 3}
+
+
+def _thumb_at(altdriver, x):
+    """The activity thumb nearest ``x`` on the list. Thumb titles are localised
+    (Arabic on some accounts), the layout is not -- so position finds it."""
+    try:
+        thumbs = altdriver.find_objects(By.NAME, "ActivityThumb")
+    except Exception:                                # noqa: BLE001
+        return None
+    return min(thumbs, key=lambda t: abs(t.x - x)) if thumbs else None
+
+
+def _open_activity_again(altdriver, scene, thumb_x):
+    """Open ``scene`` from the activity list. True once it is open.
+
+    Neither title nor position can be trusted alone: titles are localised, and
+    the thumbs can come back in another order (live 2026-11-22: the thumb that
+    had opened LETTERS_SEARCH opened LETTERS_SLIDER_TRACING on the next visit).
+    So the nearest thumb is tried first and the scene that ACTUALLY opens
+    decides; a wrong one is left by one back press and the next thumb tried.
+    """
+    try:
+        count = len(altdriver.find_objects(By.NAME, "ActivityThumb"))
+    except Exception:                                # noqa: BLE001
+        count = 0
+    for i in range(max(count, 1)):
+        try:
+            thumbs = sorted(altdriver.find_objects(By.NAME, "ActivityThumb"),
+                            key=lambda t: abs(t.x - thumb_x))
+        except Exception:                            # noqa: BLE001
+            return False
+        if i >= len(thumbs) or not ui_actions._press(thumbs[i], altdriver):
+            return False
+        deadline = time.time() + 60
+        opened = ""
+        while time.time() < deadline:
+            opened = scenes._current_scene(altdriver)
+            if opened and opened != scene_names.ACTIVITY_SELECTION_SCENE:
+                break
+            time.sleep(1)
+        if opened == scene:
+            scenes.wait_for_scene(altdriver, scene, timeout=20)     # let it finish building
+            return True
+        logging.info(f"[Activity] that thumb opened {opened or 'nothing'}, not {scene} — "
+                     f"back to the list for the next one")
+        if not back_to_activity_list(altdriver) or not wait_for_activity_list(altdriver):
+            return False
+    return False
+
+
+def _play_more_entries(altdriver, scene, solver, play, thumb_x, total):
+    """Entries 2..``total`` of a multi-entry activity: back to the list, open the
+    same thumb, solve until the game's result popup, one frame per entry.
+    Raises AssertionError naming the entry that did not end."""
+    for entry in range(2, total + 1):
+        if not when_finish_activity(altdriver):
+            leave_activity(altdriver)
+        if not wait_for_activity_list(altdriver):
+            raise AssertionError(f"{scene} entry {entry}/{total}: the activity list did not "
+                                 f"come back (scene {scenes._current_scene(altdriver)})")
+        if not _open_activity_again(altdriver, scene, thumb_x):
+            raise AssertionError(f"{scene} entry {entry}/{total}: no thumb on the list opened "
+                                 f"it again (scene {scenes._current_scene(altdriver)})")
+        instructions_parrot.dismiss_replay_popup(altdriver)
+        clear_activity_intro(altdriver, scene)
+        print(f"[INFO] {scene}: entry {entry}/{total}")
+        for attempt in range(1, 4):
+            try:
+                solver(altdriver)
+            except Exception as e:                   # noqa: BLE001
+                print(f"[WARN] {scene} entry {entry} failed on attempt {attempt}/3: {e}")
+                if attempt == 3:
+                    raise
+                time.sleep(2)
+                continue
+            if wait_for_activity_result(altdriver, timeout=ACTIVITY_RESULT_TIMEOUT):
+                break
+            if attempt == 3:
+                raise AssertionError(f"{scene} entry {entry}/{total} was not played to the end: "
+                                     f"no result screen after 3 attempts")
+            print(f"[WARN] {scene} entry {entry}: no result yet (attempt {attempt}/3)")
+        time.sleep(FEEDBACK_FRAME_DELAY)
+        activity_frame(altdriver, play, f"entry-{entry}-of-{total}-done")
+    print(f"{scene} RESULT: {total}/{total} entries played, each ended with the game's "
+          f"result screen (one evidence frame per entry)")
+
+
 def run_activity(altdriver, activity):
     import time
     from datetime import datetime
     import traceback
+    try:
+        thumb_x = activity.x                         # to open the same activity again
+    except Exception:                                # noqa: BLE001
+        thumb_x = None
     # --- capture previous scene before clicking ---
     try:
         prev_scene = ui_actions.call_method(altdriver, "AltTesterUtils", "GetCurrentActivity")
@@ -514,7 +612,18 @@ def run_activity(altdriver, activity):
                 f"{', '.join(ACTIVITY_RESULT_MARKERS)}). The solver finished, so "
                 f"this is NOT counted as a failure — but nothing here proves the "
                 f"game accepted it.")
-        activity_frame(altdriver, play, ACTIVITY_FRAMES[2])    # the final feedback
+        entries = MULTI_ENTRY_ACTIVITIES.get(scene, 1)
+        if entries > 1:
+            if not result_seen:
+                raise AssertionError(f"{scene} entry 1/{entries} ended without the game's "
+                                     f"result screen")
+            activity_frame(altdriver, play, f"entry-1-of-{entries}-done")
+            if thumb_x is None:
+                raise AssertionError(f"{scene}: the thumb's position was not read, so "
+                                     f"entries 2-{entries} could not be opened")
+            _play_more_entries(altdriver, scene, activity_map[scene], play, thumb_x, entries)
+        else:
+            activity_frame(altdriver, play, ACTIVITY_FRAMES[2])    # the final feedback
 
         end_time = datetime.now()
         activity_report.append({

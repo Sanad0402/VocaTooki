@@ -437,29 +437,127 @@ def exams_image_to_audio(altdriver, attempts=3):
     solve_match_exam(altdriver, read_board, "exams_image_to_audio", attempts=attempts)
 
 
-def exams_image_for_voices(altdriver):
-    """Automates toggle click per question based on answerIndex and question index."""
+def exams_image_for_voices(altdriver, attempts=3):
+    """Image-for-voices exam page: pick the right image toggle in EVERY question,
+    and prove each one through the game before the page is left. Raises when a
+    question is still unanswered or wrong -- Next refuses the page then.
+
+    Rebuilt 2026-11-22 on the game's rule (ImageWithAudioChoicesQuestion.cs): a
+    question is answered when ``touched`` is True, and right when
+    ``choosenAnswerIndex == answerIndex`` (the toggle that is ON). The old solver
+    took the i-th ``Toggle<n>`` of the WHOLE page and clicked it blind; when the
+    page then did not advance, the re-run clicked again and could switch a right
+    answer OFF -- the page sat on 1/3 for good. Now each question's own toggles
+    are used, a toggle is pressed only while its question is not yet right, and
+    the game's state is read back after every press.
+    """
+    QP = "//QuestionTemplate(Clone)"
+    C, ASM = "ImageWithAudioChoicesQuestion", "Assembly-CSharp"
     time.sleep(1)
-    questions = altdriver.find_objects(By.NAME, 'QuestionTemplate(Clone)')
 
-    for i, question in enumerate(questions):
+    def prop(obj, name, default=None):
         try:
-            answer_index = int(question.get_component_property(
-                'ImageWithAudioChoicesQuestion', 'answerIndex', 'Assembly-CSharp'))
+            value = obj.get_component_property(C, name, ASM)
+        except Exception:                        # noqa: BLE001
+            return default
+        return default if value is None else value
 
-            toggle_name = f'Toggle{answer_index}'
-            toggles = altdriver.find_objects(By.NAME, toggle_name)
+    def question(i):
+        qs = altdriver.find_objects(By.NAME, "QuestionTemplate(Clone)")
+        return qs[i] if i < len(qs) else None
 
-            if i < len(toggles):
-                toggles[i].click()
-                print(f"[INFO] Question {i}: Clicked {toggle_name}[{i}]")
-            else:
-                print(f"[WARN] {toggle_name}[{i}] not found. Skipping.")
+    def state(i):
+        """(answerIndex, choosenAnswerIndex, touched) as the game holds them."""
+        q = question(i)
+        if q is None:
+            return None, None, False
+        try:
+            answer = int(prop(q, "answerIndex", -1))
+            chosen = int(prop(q, "choosenAnswerIndex", -1))
+        except (TypeError, ValueError):
+            return None, None, False
+        return answer, chosen, prop(q, "touched", False) in (True, "true", "True")
 
-            time.sleep(0.5)
+    def right(i):
+        answer, chosen, touched = state(i)
+        return answer is not None and answer >= 0 and touched and chosen == answer
 
-        except Exception as e:
-            print(f"[ERROR] Question {i}: {e}")
+    try:
+        screen_w, screen_h = (float(v) for v in altdriver.get_application_screensize())
+    except Exception:                            # noqa: BLE001
+        screen_w = screen_h = 0.0
+
+    def visible(obj, margin=0.05):
+        if not screen_h:
+            return True
+        return (screen_w * margin <= obj.x <= screen_w * (1 - margin)
+                and screen_h * margin <= obj.y <= screen_h * (1 - margin))
+
+    def nudge(obj):
+        """Scroll the page list one step toward ``obj``. False when it cannot."""
+        try:
+            view = altdriver.find_object(By.NAME, "Scroll View")
+            pos = float(view.get_component_property(
+                "UnityEngine.UI.ScrollRect", "verticalNormalizedPosition", "UnityEngine.UI"))
+            step = -0.15 if obj.y < screen_h / 2 else 0.15     # y=0 is the BOTTOM
+            view.set_component_property("UnityEngine.UI.ScrollRect", "verticalNormalizedPosition",
+                                        "UnityEngine.UI", max(0.0, min(1.0, pos + step)))
+            time.sleep(0.35)
+            return True
+        except Exception:                        # noqa: BLE001
+            return False
+
+    def toggles_of(i, answer):
+        """This question's toggle for ``answer``: by name first, then by position."""
+        try:
+            named = altdriver.find_objects(By.PATH, f"{QP}[{i}]//Toggle{answer}")
+        except Exception:                        # noqa: BLE001
+            named = []
+        if named:
+            return named
+        try:
+            every = [o for o in altdriver.find_objects(By.PATH, f"{QP}[{i}]//*")
+                     if o.name.startswith("Toggle")]
+        except Exception:                        # noqa: BLE001
+            every = []
+        every.sort(key=lambda o: o.name)
+        return [every[answer]] if 0 <= answer < len(every) else []
+
+    total = len(altdriver.find_objects(By.NAME, "QuestionTemplate(Clone)"))
+    if not total:
+        raise RuntimeError("image-for-voices: no questions found on the page")
+
+    for i in range(total):
+        for attempt in range(1, attempts + 1):
+            if right(i):
+                break
+            answer, chosen, _touched = state(i)
+            if answer is None or answer < 0:
+                print(f"[WARN] question {i + 1}: the game holds no answer index")
+                break
+            found = toggles_of(i, answer)
+            if not found:
+                print(f"[WARN] question {i + 1}: no Toggle{answer} inside it")
+                break
+            toggle = found[0]
+            for _ in range(6):                   # bring it on screen before pressing
+                if visible(toggle) or not nudge(toggle):
+                    break
+                found = toggles_of(i, answer)
+                toggle = found[0] if found else toggle
+            toggle.click()
+            time.sleep(0.6)
+            if right(i):
+                print(f"[INFO] question {i + 1}: picked image {answer}")
+                break
+            print(f"[WARN] question {i + 1}: Toggle{answer} pressed but the game holds "
+                  f"{state(i)[1]} (attempt {attempt}/{attempts})")
+
+    wrong = [i + 1 for i in range(total) if not right(i)]
+    if wrong:
+        raise RuntimeError(f"image-for-voices: question(s) {wrong} of {total} are not answered "
+                           f"right — Next refuses the page until every one is")
+    print(f"[INFO] image-for-voices: all {total} question(s) answered (checked with the game)")
 
 
 def _exam_prefab_name(altdriver, *candidates):
@@ -620,25 +718,42 @@ def exam_swap_letters(altdriver, max_swaps_per_word=40, row_attempts=3):
           f"score screen is not asserted.")
 
 
-def exam_shuffled_context(altdriver, question_attempts=3):
-    """Solve the shuffled-context (sentence building) exam page.
+def exam_shuffled_context(altdriver, question_attempts=3, page_timeout=180.0):
+    """Solve the shuffled-context (sentence building) exam page. Raises when a
+    blank is still empty or wrong at the end -- the game refuses the submit then.
 
-    Each question is a sentence with blanks and a bank of words underneath.
-    Nothing has to be guessed, because both sides name themselves:
+    Rebuilt 2026-11-22 on the game's own rules (voca_tooki_infra/Scripts/Tests/
+    ShuffledContextTest/*.cs), after a live run spent 4m44s on this page, three
+    refused submits, and ended on the MAP:
 
-        WordSpace(Clone)             -> SpaceToFillWithWord.word    (what this blank wants)
-        WordInShuffledContext(Clone) -> WordInShuffledContext.word  (what this tile is)
-
-    so every bank tile is dragged onto the blank carrying the same word. A tile
-    already sitting on its blank is left alone.
-
-    Same three rules as the swap-letters page, for the same reasons: questions
-    are addressed by INDEXED PATH (never matched by y), the list is scrolled
-    with the ScrollRect so the question is really in view, and the gesture is a
-    MOUSE press-move-release. Each question is verified and retried before
-    moving to the next.
+    * The truth is the GAME's, not the screen's. A blank is filled when its
+      ``SpaceToFillWithWord.occupiedByObj`` is set -- only a release with the
+      tile overlapping the blank does that -- and a question is complete only
+      when EVERY blank has one (ShuffledContextQuestion.CheckIfSentenceCompleted).
+      A tile merely near a blank is not in it, and the submit says "unanswered".
+      Blanks the game pre-fills (``constantWord``) already carry their word.
+    * A dragged tile does NOT sit under the pointer: in the editor it follows
+      the mouse at (-1, +1) world units (no offset on WebGL). So the drag is
+      CLOSED-LOOP: hold the tile, see where it really is, correct the pointer
+      until the tile is over the blank, then release.
+    * A press only starts where the game reports no control (Back/Prev/Next/
+      Submit), so a stale position can never leave the exam -- the way it was
+      left before. If the exam closes anyway, stop at once.
     """
     Q = "//QuestionInShuffledContextTest(Clone)"
+    SP, WD, ASM = "SpaceToFillWithWord", "WordInShuffledContext", "Assembly-CSharp"
+    CONTROLS = {"BackButton", "Prev_Test", "Next_Test", "SubmitButton", "Submit", "HelpButton"}
+    deadline = time.time() + page_timeout
+
+    def prop(obj, comp, name, default=None):
+        try:
+            value = obj.get_component_property(comp, name, ASM)
+        except Exception:                        # noqa: BLE001 - null / missing
+            return default
+        return default if value is None else value
+
+    def text(value):
+        return str(value).strip() if value not in (None, "") else ""
 
     def questions():
         return len(altdriver.find_objects(By.NAME, "QuestionInShuffledContextTest(Clone)"))
@@ -646,148 +761,65 @@ def exam_shuffled_context(altdriver, question_attempts=3):
     def slots(i):
         try:
             return altdriver.find_objects(By.PATH, f"{Q}[{i}]/SpacesPanel/*")
-        except Exception:
+        except Exception:                        # noqa: BLE001
             return []
 
     def tiles(i):
         try:
             return altdriver.find_objects(By.PATH, f"{Q}[{i}]/WordsPanel/*")
-        except Exception:
+        except Exception:                        # noqa: BLE001
             return []
 
-    def word_of(obj, component):
-        try:
-            return (obj.get_component_property(component, "word", "Assembly-CSharp") or "").strip()
-        except Exception:
-            return ""
+    def still_in_exam():
+        if not altdriver.find_objects(By.NAME, "TestNumText"):
+            raise RuntimeError("shuffled-context: the exam closed while the page was being "
+                               "solved (no page counter on screen)")
 
-    def on_slot(tile, slot):
-        """A tile is in a blank when it is sitting on top of it."""
-        return (abs(tile.x - slot.x) < ui_actions.scaled(altdriver, 25, MATCH_REF_HEIGHT)
-                and abs(tile.y - slot.y) < ui_actions.scaled(altdriver, 30, MATCH_REF_HEIGHT))
+    def blanks(i):
+        """[{idx, wanted, have}] -- what each blank wants and what the GAME holds in it."""
+        return [{"idx": idx, "wanted": text(prop(s, SP, "word")),
+                 "have": text(prop(s, SP, "occupiedByObj.word"))}
+                for idx, s in enumerate(slots(i))]
 
-    def scroll_to(i, total):
-        if total < 2:
-            return
-        try:
-            view = altdriver.find_object(By.NAME, "Scroll View")
-            view.set_component_property("UnityEngine.UI.ScrollRect",
-                                        "verticalNormalizedPosition",
-                                        "UnityEngine.UI",
-                                        max(0.0, min(1.0, 1.0 - (i / float(total - 1)))))
-            time.sleep(0.45)
-        except Exception as e:
-            print(f"[WARN] could not scroll to question {i}: {e}")
-
-    def drag(a, b):
-        altdriver.move_mouse([a.x, a.y], duration=0.1, wait=True)
-        altdriver.key_down(alttester.AltKeyCode.Mouse0)
-        time.sleep(0.15)
-        altdriver.move_mouse([b.x, b.y], duration=0.3, wait=True)
-        time.sleep(0.15)
-        altdriver.key_up(alttester.AltKeyCode.Mouse0)
-        time.sleep(0.4)
-
-    def missing(i):
-        """[(slot, wanted_word)] for blanks that have no tile on them."""
-        sl, tl = slots(i), tiles(i)
-        out = []
-        for s in sl:
-            if not any(on_slot(t, s) for t in tl):
-                out.append((s, word_of(s, "SpaceToFillWithWord")))
-        return out
-
-    # --- reaching a tile that is not on screen -----------------------------
-    # A long sentence pushes the bottom of the word bank past the viewport. The
-    # tile still EXISTS in the hierarchy, so the drag was issued happily — at
-    # coordinates outside the visible area, where it does nothing. The blank
-    # then stayed empty, every retry repeated it, and the page stalled. So the
-    # rule is the same one the language picker needed: prove it is reachable
-    # before acting on it.
     try:
         screen_w, screen_h = (float(v) for v in altdriver.get_application_screensize())
-    except Exception as e:                       # noqa: BLE001
-        print(f"[WARN] could not read the screen size: {e}")
+    except Exception:                            # noqa: BLE001
         screen_w = screen_h = 0.0
 
     def visible(obj, margin=0.05):
-        """Is this object inside the viewport, so a gesture can reach it?"""
         if not screen_h:
-            return True                          # unknown screen: don't block
+            return True
         mx, my = screen_w * margin, screen_h * margin
         return (mx <= obj.x <= screen_w - mx) and (my <= obj.y <= screen_h - my)
 
-    def scroll_position(delta=None):
-        """Read (or nudge by ``delta``) the list's scroll. Returns it, or None."""
+    def clamp(x, y, margin=0.03):
+        if not screen_h:
+            return x, y
+        return (min(max(x, screen_w * margin), screen_w * (1 - margin)),
+                min(max(y, screen_h * margin), screen_h * (1 - margin)))
+
+    def scroll_position(delta=None, absolute=None):
         try:
             view = altdriver.find_object(By.NAME, "Scroll View")
             pos = float(view.get_component_property(
                 "UnityEngine.UI.ScrollRect", "verticalNormalizedPosition", "UnityEngine.UI"))
-            if delta is None:
+            if delta is None and absolute is None:
                 return pos
-            pos = max(0.0, min(1.0, pos + delta))
-            view.set_component_property("UnityEngine.UI.ScrollRect",
-                                        "verticalNormalizedPosition",
+            pos = absolute if absolute is not None else pos + delta
+            pos = max(0.0, min(1.0, pos))
+            view.set_component_property("UnityEngine.UI.ScrollRect", "verticalNormalizedPosition",
                                         "UnityEngine.UI", pos)
-            time.sleep(0.3)
+            time.sleep(0.35)
             return pos
-        except Exception:
+        except Exception:                        # noqa: BLE001
             return None
 
-    def settled(i, slot_idx, tile_idx, tries=6, pause=0.25):
-        """(slot, tile) once the board has STOPPED moving under them.
-
-        Placing a word takes it out of the bank and the words still waiting
-        REFLOW into the gap. A position read while that is happening describes
-        where the tile WAS, so the drag starts from empty space and silently
-        does nothing — which is exactly how one word of a long sentence stayed
-        behind while every shorter sentence passed.
-        """
-        previous = None
-        for _ in range(tries):
-            sl, tl = slots(i), tiles(i)
-            if slot_idx >= len(sl) or tile_idx >= len(tl):
-                return None, None
-            slot, tile = sl[slot_idx], tl[tile_idx]
-            here = (tile.x, tile.y, slot.x, slot.y)
-            if previous == here:
-                return slot, tile
-            previous = here
-            time.sleep(pause)
-        return slot, tile
-
-    def place(i, slot_idx, tile_idx, wanted, attempts=3):
-        """Drag one word into its blank and PROVE it landed. Returns bool.
-
-        Verified per WORD, not per pass: an unverified drag left the whole
-        question to be replayed, and the replay read the same moving board and
-        failed the same way, three times over.
-        """
-        for attempt in range(1, attempts + 1):
-            target, pick = settled(i, slot_idx, tile_idx)
-            if target is None or pick is None:
-                return False
-            if on_slot(pick, target):
-                return True                      # already there
-            if not (visible(target) and visible(pick)):
-                target, pick = in_view(i, slot_idx, tile_idx)
-                if target is None or pick is None or not (visible(target) and visible(pick)):
-                    print(f"[WARN] q{i + 1}: could not bring '{wanted}' into view")
-                    return False
-            drag(pick, target)
-            sl, tl = slots(i), tiles(i)
-            if (slot_idx < len(sl) and tile_idx < len(tl)
-                    and on_slot(tl[tile_idx], sl[slot_idx])):
-                return True
-            print(f"[WARN] q{i + 1}: '{wanted}' did not land (attempt {attempt}/{attempts})")
-        return False
+    def scroll_to(i, total):
+        if total > 1:
+            scroll_position(absolute=1.0 - (i / float(total - 1)))
 
     def in_view(i, slot_idx, tile_idx, steps=10):
-        """(slot, tile) once BOTH are on screen, re-found after each nudge.
-
-        Re-finding matters: an AltObject's x/y is a snapshot from when it was
-        found, so positions read before a scroll describe where things WERE.
-        """
+        """(slot, tile) re-found once BOTH are on screen (positions are snapshots)."""
         for _ in range(steps):
             sl, tl = slots(i), tiles(i)
             if slot_idx >= len(sl) or tile_idx >= len(tl):
@@ -796,65 +828,134 @@ def exam_shuffled_context(altdriver, question_attempts=3):
             if visible(slot) and visible(tile):
                 return slot, tile
             off = tile if not visible(tile) else slot
-            # Unity screen space puts y=0 at the BOTTOM, so a small y means the
-            # object sits below the viewport and the list must scroll down
-            # (verticalNormalizedPosition: 1 = top, 0 = bottom).
+            # y=0 is the BOTTOM: a low object needs the list scrolled down.
             if scroll_position(-0.08 if off.y < screen_h / 2 else 0.08) is None:
                 break
-        sl, tl = slots(i), tiles(i)
-        if slot_idx < len(sl) and tile_idx < len(tl):
-            return sl[slot_idx], tl[tile_idx]
         return None, None
 
+    def settled(i, slot_idx, tile_idx, tries=6, pause=0.25):
+        """(slot, tile) once the bank has stopped reflowing under them."""
+        previous = None
+        for _ in range(tries):
+            sl, tl = slots(i), tiles(i)
+            if slot_idx >= len(sl) or tile_idx >= len(tl):
+                return None, None
+            slot, tile = sl[slot_idx], tl[tile_idx]
+            here = (round(tile.x), round(tile.y), round(slot.x), round(slot.y))
+            if previous == here:
+                return slot, tile
+            previous = here
+            time.sleep(pause)
+        return slot, tile
+
+    def press_is_safe(tile):
+        """A press at the tile's position must not start on a control."""
+        try:
+            hit = altdriver.find_object_at_coordinates([tile.x, tile.y])
+        except Exception:                        # noqa: BLE001
+            hit = None
+        return hit is None or hit.name not in CONTROLS
+
+    def tile_now(i, tile_idx):
+        tl = tiles(i)
+        return tl[tile_idx] if tile_idx < len(tl) else None
+
+    def drag_onto(i, tile_idx, slot, tile):
+        """Closed-loop drag: hold, move, correct until the TILE is over the blank, release."""
+        tol = ui_actions.scaled(altdriver, 12, MATCH_REF_HEIGHT)
+        altdriver.move_mouse([tile.x, tile.y], duration=0.1, wait=True)
+        altdriver.key_down(alttester.AltKeyCode.Mouse0)
+        try:
+            time.sleep(0.15)
+            tx, ty = clamp(slot.x, slot.y)
+            altdriver.move_mouse([tx, ty], duration=0.3, wait=True)
+            time.sleep(0.2)
+            for _ in range(3):
+                held = tile_now(i, tile_idx)
+                if held is None:
+                    break
+                dx, dy = slot.x - held.x, slot.y - held.y
+                if abs(dx) <= tol and abs(dy) <= tol:
+                    break
+                tx, ty = clamp(tx + dx, ty + dy)
+                altdriver.move_mouse([tx, ty], duration=0.15, wait=True)
+                time.sleep(0.2)
+        finally:
+            altdriver.key_up(alttester.AltKeyCode.Mouse0)
+        time.sleep(0.5)                          # the game tweens the tile onto the blank (0.2s)
+
+    def pick_tile(i, wanted, taken):
+        """Index of a free, draggable tile carrying ``wanted``, or None."""
+        best = None
+        for k, t in enumerate(tiles(i)):
+            if k in taken or text(prop(t, WD, "word")) != wanted:
+                continue
+            if prop(t, WD, "draggable", True) in (False, "false", "False"):
+                continue                         # a pre-filled word, locked by the game
+            home = text(prop(t, WD, "occupiedShape.word"))
+            rank = 0 if not home else (1 if home != wanted else 2)   # free tiles first
+            if best is None or rank < best[0]:
+                best = (rank, k)
+        return None if best is None or best[0] == 2 else best[1]
+
+    def place(i, blank, taken):
+        """Put the right word into one blank and PROVE the game took it. Bool."""
+        wanted, idx = blank["wanted"], blank["idx"]
+        for attempt in range(1, 4):
+            still_in_exam()
+            ti = pick_tile(i, wanted, taken)
+            if ti is None:
+                print(f"[WARN] q{i + 1}: no free tile carries '{wanted}'")
+                return False
+            slot, tile = settled(i, idx, ti)
+            if slot is None or not (visible(slot) and visible(tile)):
+                slot, tile = in_view(i, idx, ti)
+            if slot is None:
+                print(f"[WARN] q{i + 1}: could not bring '{wanted}' and its blank into view")
+                return False
+            if not press_is_safe(tile):
+                print(f"[WARN] q{i + 1}: a press on '{wanted}' would hit a control - scrolling")
+                scroll_position(0.08)
+                continue
+            drag_onto(i, ti, slot, tile)
+            have = text(prop(slots(i)[idx], SP, "occupiedByObj.word"))
+            if have == wanted:
+                taken.add(ti)
+                return True
+            print(f"[WARN] q{i + 1}: '{wanted}' not taken by its blank (it holds "
+                  f"{have or 'nothing'}, attempt {attempt}/3)")
+        return False
+
+    still_in_exam()
     total = questions()
+    if not total:
+        raise RuntimeError("shuffled-context: no questions found on the page")
     print(f"[INFO] shuffled-context exam: {total} question(s)")
 
     unsolved = []
     for i in range(total):
-        sentence = " ".join(word_of(s, "SpaceToFillWithWord") for s in slots(i))
-        done = False
-
-        for attempt in range(1, question_attempts + 1):
+        sentence = ""
+        for _attempt in range(question_attempts):
+            if time.time() > deadline:
+                break
             scroll_to(i, total)
-            gaps = missing(i)
-            if not gaps:
-                done = True
+            state = blanks(i)
+            sentence = " ".join(b["wanted"] for b in state)
+            todo = [b for b in state if b["have"] != b["wanted"]]
+            if not todo:
                 break
-
-            # Read every word ONCE per attempt. The old loop re-queried the
-            # slots and tiles for each gap and asked each tile for its word
-            # again, so a question with a dozen blanks and a dozen tiles cost
-            # hundreds of round trips — and paid them again on every retry.
-            sl, tl = slots(i), tiles(i)
-            slot_words = [word_of(s, "SpaceToFillWithWord") for s in sl]
-            tile_words = [word_of(t, "WordInShuffledContext") for t in tl]
-            # Tiles already sitting in a blank are not available to move.
-            used = {ti for ti, t in enumerate(tl) if any(on_slot(t, s) for s in sl)}
-
-            for si, slot in enumerate(sl):
-                if any(on_slot(t, slot) for t in tl):
-                    continue                     # this blank is already filled
-                wanted = slot_words[si]
-                ti = next((k for k, w in enumerate(tile_words)
-                           if k not in used and w == wanted), None)
-                if ti is None:
-                    print(f"[WARN] q{i + 1}: no free tile for '{wanted}'")
-                    continue
-                used.add(ti)
-                place(i, si, ti, wanted)
-
-            gaps_after = missing(i)
-            if not gaps_after:
-                print(f"[INFO] q{i + 1} solved (attempt {attempt}): {sentence}")
-                done = True
-                break
-            print(f"[WARN] q{i + 1} still missing "
-                  f"{[w for _s, w in gaps_after]} after attempt {attempt}")
-
-        if not done:
-            unsolved.append(sentence)
+            taken = set()
+            for b in todo:
+                if time.time() > deadline:
+                    break
+                place(i, b, taken)
+        wrong = [(b["wanted"], b["have"] or "EMPTY") for b in blanks(i) if b["have"] != b["wanted"]]
+        if wrong:
+            unsolved.append(f"q{i + 1} '{sentence}': {wrong}")
+        else:
+            print(f"[INFO] q{i + 1} solved: {sentence}")
 
     if unsolved:
-        print(f"[WARN] questions still unsolved: {unsolved}")
-    else:
-        print("[INFO] all questions solved")
+        raise RuntimeError("shuffled-context: blanks still empty or wrong (the game refuses "
+                           "the submit with any empty blank) - " + " | ".join(unsolved))
+    print(f"[INFO] all {total} shuffled-context question(s) solved")

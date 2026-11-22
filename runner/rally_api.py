@@ -265,6 +265,42 @@ class RallyAPIClient:
             logger.error(f"create_test_case failed: {e}")
             return None
 
+    def create_defect(self, project_id: str, name: str, description: str = "",
+                      severity: str = "", priority: str = "", state: str = "Submitted",
+                      **fields: Any) -> Optional[Dict[str, Any]]:
+        """Create a Defect in Rally. Returns the created object, or None.
+
+        ``description`` is rich text (write HTML, one <div> per line).
+        ``fields`` are passed through by their Rally names (e.g. Environment).
+        Attach evidence afterwards with ``attach_image(obj["_ref"], path)``.
+        """
+        defect: Dict[str, Any] = {"Name": name, "Description": description,
+                                  "Project": self._project_ref(project_id)}
+        if severity:
+            defect["Severity"] = severity
+        if priority:
+            defect["Priority"] = priority
+        if state:
+            defect["State"] = state
+        defect.update(fields)
+        try:
+            response = self.session.post(f"{self.wsapi}/defect/create",
+                                         json={"Defect": defect}, timeout=30)
+            response.raise_for_status()
+            body = (response.json() or {}).get("CreateResult") or {}
+            errors = body.get("Errors") or []
+            if errors:
+                logger.error(f"Rally rejected the defect: {errors}")
+                return None
+            obj = body.get("Object") or {}
+            logger.info(f"Created {obj.get('FormattedID')} — {obj.get('Name')}")
+            for warning in body.get("Warnings") or []:
+                logger.warning(f"Rally: {warning}")
+            return obj
+        except Exception as e:                       # noqa: BLE001
+            logger.error(f"create_defect failed: {e}")
+            return None
+
     def create_test_step(self, tc_ref: str, step_index: int, input_text: str,
                          expected_result: str = "") -> Optional[Dict[str, Any]]:
         """Append a TestCaseStep to a TestCase. Returns the object, or None.

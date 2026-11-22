@@ -24,7 +24,7 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from Utilities import utilsdemo
-from vocatooki import alt_connection
+from vocatooki import alt_connection, backend_api
 from Pages.start_screen import StartScreen
 from Pages.map_page import MapPage
 from .modes import MODES, DEFAULT_MODE
@@ -955,6 +955,13 @@ class RunManager:
 
                 self._set_progress(ui, len(users), username, None, lessons)
                 self._log(f"=== User {ui + 1}/{len(users)}: {username} (class {cid}) ===")
+                if game != "kl" and not backend_api.backend_pinned():
+                    # API auto: the user's OWN server, from the central login, before
+                    # any class map is read -- class ids repeat across servers.
+                    server = backend_api.follow_app_backend(
+                        backend_api.user_backend(username, user["password"]), who=username)
+                    self._log(f"[INFO] API auto -> {server or 'unknown (kept the auto chain)'} "
+                              f"for {username}")
 
                 logged_in = False
                 for login_try in (1, 2):

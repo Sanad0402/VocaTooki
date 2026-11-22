@@ -10,6 +10,14 @@ from alttester import By
 from vocatooki import ui_actions
 
 
+# When a board counts as stuck and is restarted (leave TETRIS, open it again):
+# the bottom row still blocked this long even while flushing, or one word still
+# unbuilt this long (a clean word takes ~20s). At most TETRIS_MAX_RESTARTS times.
+TETRIS_STUCK_FLUSH_S = 20.0
+TETRIS_STUCK_WORD_S = 90.0
+TETRIS_MAX_RESTARTS = 2
+
+
 def tetris(altdriver):
     """Solves TETRIS: steer falling letter cubes to build the target word.
 
@@ -135,7 +143,52 @@ def tetris(altdriver):
         except Exception:
             return 0, 0
 
+    game = {}
+
+    def game_word():
+        """The letters the GAME wants built now (TetrisGameManager.wordToLookFor),
+        or '' when unreadable. SetNextWord sets it in the same call that spawns
+        the new word's first piece -- the panel and the progress counter only
+        change after the clear-out animation, by when that first duo had been
+        dumped as junk (user, 2026-11-22: "the first duo is always taken right")."""
+        for _ in range(2):
+            try:
+                if "obj" not in game:
+                    game["obj"] = altdriver.find_object(By.COMPONENT, "TetrisGameManager")
+                word = game["obj"].get_component_property(
+                    "com.kideo.learn.english.TetrisGameManager", "wordToLookFor", ASM)
+                return str(word or "").strip().lower()
+            except Exception:                    # noqa: BLE001 - stale handle / old build
+                game.pop("obj", None)
+        return ""
+
+    def game_rtl():
+        """The game's own reading direction (TetrisGameManager.RTL), read once.
+
+        Direction decides the LAYOUT, not just the text: in an RTL game ScanRow
+        reads each row from the LAST column to the first, and SetNextWord
+        reverses the letters before cutting them into duo pieces. So the word
+        must lie on the board REVERSED in left-to-right column order, and the
+        tiles are pairs from the left of that reversed string. LTR: unchanged."""
+        if "rtl" not in game:
+            value = False
+            try:
+                obj = game.get("obj") or altdriver.find_object(By.COMPONENT, "TetrisGameManager")
+                value = obj.get_component_property(
+                    "com.kideo.learn.english.TetrisGameManager", "RTL", ASM)
+            except Exception:                    # noqa: BLE001 - not readable: LTR as before
+                value = False
+            game["rtl"] = value is True or str(value).strip().lower() == "true"
+            if game["rtl"]:
+                print("[info] tetris: RTL game — the word is laid out reversed, as the game reads it")
+        return game["rtl"]
+
     def read_word():
+        """(full, mask) of the current word: the game's own target first (no
+        mask needed -- it is the bare letters), else the word panel."""
+        word = game_word()
+        if word:
+            return word, ""
         try:
             wp = altdriver.find_object(By.NAME, "RTLTMPWordPanel")
             full = (wp.get_component_property("TMProWordPanel", "Word.word", ASM) or "")
@@ -217,7 +270,7 @@ def tetris(altdriver):
         """Closed-loop move: spaced taps toward the target, then re-read the
         piece's real column and correct any dropped tap. Returns column reached."""
         cur = anchor
-        for _ in range(5):
+        for _ in range(8):
             shift = tc - cur
             if shift == 0:
                 return cur
@@ -227,8 +280,18 @@ def tetris(altdriver):
                 time.sleep(0.14)
             time.sleep(0.06)
             a = top_anchor(bound)
+            for _ in range(3):                   # one empty read is not "landed"
+                if a is not None:
+                    break
+                time.sleep(0.3)
+                a = top_anchor(bound)
             if a is None:
                 return cur
+            if a == cur:
+                # Nothing moved: the game has no live piece yet (its arrow
+                # handler returns while currPiece_ is null -- every word set's
+                # FIRST piece ignored the taps live). Give it a moment, retry.
+                time.sleep(0.4)
             cur = a
         return cur
 
@@ -264,13 +327,30 @@ def tetris(altdriver):
             span = range(c, c + width)
             if not all(cc in safe for cc in span):
                 continue
-            top = max(tops.get(cc, -1) for cc in span)
+            heights = {tops.get(cc, -1) for cc in span}
+            if len(heights) > 1:
+                # Uneven ground: a rigid duo would bridge the lower column and
+                # leave a HOLE under it that nothing can ever fill -- the row
+                # then never completes, never clears (live: col 7 under an
+                # 'am' overhang stalled a flush for good).
+                continue
+            top = max(heights)
             if top >= Rn - 3:                     # leave headroom under the spawn row
                 continue
             key = (0 if c >= Wn else 1, top, -c)
             if best is None or key < best[0]:
                 best = (key, c)
         return None if best is None else best[1]
+
+    def piece_at(c0, letters, min_row=2):
+        """Do cubes spelling ``letters`` sit at cols c0.. in a FALLING row (>= min_row)?"""
+        cells = {}
+        for (t, x, y) in letters_now():
+            cells[(col(x), row(y))] = t
+        for r in range(min_row, len(geo["rowy"])):
+            if all(cells.get((c0 + i, r)) == ch for i, ch in enumerate(letters)):
+                return True
+        return False
 
     def dump_move(anchor, tc):
         """Open-loop shove of a discarded piece (precision doesn't matter)."""
@@ -317,6 +397,36 @@ def tetris(altdriver):
     STALL_S = 15.0
     last_act = time.time()
     last_stall = 0.0
+    FLUSH_HOLD = 1.5
+    flush_since = None
+    STUCK_FLUSH_S, STUCK_WORD_S, MAX_RESTARTS = (TETRIS_STUCK_FLUSH_S, TETRIS_STUCK_WORD_S,
+                                                 TETRIS_MAX_RESTARTS)
+    restarts = 0
+    word_since = time.time()
+    word_prog = 0                  # the progress counter when the current word began
+
+    def reenter():
+        """Leave TETRIS by its back button and open it again from the same
+        activity list: a fresh, empty board. True once the grid is playable."""
+        from vocatooki import activity_runner, instructions_parrot, scenes  # late: no cycle
+        here = scenes._current_scene(altdriver)
+        if not activity_runner.back_to_activity_list(altdriver):
+            print("[warn] tetris: no way back to the activity list")
+            return False
+        thumb = activity_runner.find_activity_thumb(altdriver, here or "TETRIS")
+        if thumb is None or not ui_actions._press(thumb):
+            print("[warn] tetris: the TETRIS thumb could not be pressed")
+            return False
+        if here and not scenes.wait_for_scene(altdriver, here, timeout=40):
+            print(f"[warn] tetris: {here} did not open again")
+            return False
+        instructions_parrot.dismiss_replay_popup(altdriver)
+        activity_runner.clear_activity_intro(altdriver, here)
+        for _ in range(60):
+            if capture_geometry() and fetch_controls():
+                return True
+            time.sleep(0.3)
+        return False
 
     def stall_report(why):
         nonlocal last_stall
@@ -360,8 +470,15 @@ def tetris(altdriver):
                     last_log = time.time()
                 time.sleep(0.15)
                 continue
+            if game_rtl():
+                # Board order = the game's reading order reversed (see game_rtl);
+                # blank_idx follows, so mask_fill keeps pointing at the right blank.
+                target, blank_idx = target[::-1], blank_idx[::-1]
             cur_full = full
             last_act = time.time()
+            flush_since = None
+            word_since = time.time()
+            word_prog = a
             W = len(target)
             placed = [False] * W
             placed_at = [0.0] * W
@@ -388,7 +505,56 @@ def tetris(altdriver):
         mask_fill = [(j < len(blank_idx) and blank_idx[j] < len(mask)
                       and mask[blank_idx[j]] != "_") for j in range(W)]
         filled = [placed[j] or mask_fill[j] for j in range(W)]
-        if all(filled):
+        # What the BOARD really holds (2026-11-22). ``filled`` is optimistic -- a
+        # tile counts the moment it is dropped -- and dumping onto such a column
+        # put junk under a letter that never landed. Only ``verified`` columns
+        # are safe to stack on.
+        verified = [onboard.get(j) == target[j] or mask_fill[j] for j in range(W)]
+        # The game only clears a row when it is FULL (TetrisGameManager.ScanRow),
+        # and a rigid duo cannot reach row 0 over an occupied cell. So a WRONG
+        # letter in a word column, or a tile half-covered by another piece (live:
+        # 'nv' dumped at cols 11-12 left 'n' in col 11 and the 'on' tile could
+        # never land -- 600s at 0/4 on 'conversation'), blocks the word for good.
+        # Way out: fill the bottom row's empty cells until the game clears it.
+        junk = [j for j in range(W) if j in onboard and onboard[j] != target[j]
+                and not mask_fill[j]]
+        blocked = [lt for (s, lt) in tiles
+                   if not all(verified[c] for c in range(s, s + len(lt)))
+                   and any(c in onboard for c in range(s, s + len(lt)))
+                   and any(c not in onboard for c in range(s, s + len(lt)))]
+        # Only a block that HOLDS counts: a finished word's clear-out animation
+        # empties the row a cell at a time and looks blocked for an instant.
+        if junk or blocked:
+            flush_since = flush_since or time.time()
+        else:
+            flush_since = None
+        flush = bool(flush_since and time.time() - flush_since >= FLUSH_HOLD)
+        if flush and time.time() - last_log > 5.0:
+            print("   [flush] bottom row blocks the word (junk at %s, blocked tiles %s): "
+                  "filling its gaps so the game clears it" % (junk, blocked))
+            last_log = time.time()
+
+        # A board that will not come right is restarted, not fought (user,
+        # 2026-11-22: "if it gets stuck, go back and re-enter for fast solving").
+        # A fresh board takes about a minute; a jammed one can eat the budget.
+        stuck = ""
+        if flush_since and time.time() - flush_since >= STUCK_FLUSH_S:
+            stuck = "bottom row blocked for %.0fs" % (time.time() - flush_since)
+        elif time.time() - word_since >= STUCK_WORD_S:
+            stuck = "%r not built after %.0fs" % (target, time.time() - word_since)
+        if stuck and restarts < MAX_RESTARTS:
+            restarts += 1
+            print("   [restart] board stuck (%s) — leaving TETRIS and re-entering for a "
+                  "fresh board (%d/%d)" % (stuck, restarts, MAX_RESTARTS))
+            if not reenter():
+                print("[warn] tetris: could not re-enter the activity; stopping.")
+                return
+            cur_full, target, W, tiles, blank_idx = None, "", 0, [], []
+            placed, placed_at, filled = [], [], []
+            flush_since, word_since, last_act = None, time.time(), time.time()
+            G = len(geo["colx"])
+            continue
+        if all(filled) and not flush:
             stall_report("word built, waiting for the game to advance")
             time.sleep(0.4)
             continue                       # built; wait for the game to advance
@@ -414,8 +580,30 @@ def tetris(altdriver):
                 print("   [fallback] accepting %r at frontier pos%d" % (pl, np_))
         if hit is not None:
             s, lt = tiles[hit]
+            # A tile can only land on row 0 when ALL its columns are empty there.
+            if any(c in onboard for c in range(s, s + len(lt))):
+                hit = None
+        if hit is not None:
+            s, lt = tiles[hit]
             last_place = time.time()
             reached = move_to(anchor, s, bound=max(W - 1, geo["spawn"] + 1))
+            if reached != s:
+                # The column read can be stale (live 2026-11-22: 'ex' read as
+                # still at col 4 while it already sat at col 0 and completed
+                # the word). Look for the piece's own letters before moving it.
+                time.sleep(0.25)
+                if piece_at(s, pl):
+                    reached = s
+            # Park only a piece SEEN at the wrong column; one that cannot be
+            # found is left alone rather than shoved somewhere on a guess.
+            if reached != s and piece_at(reached, pl):
+                # Steering fell short: dropping here would put the tile in the
+                # wrong word columns as junk. Park it somewhere safe instead.
+                park = safe_dump_col(len(pl), verified, reached, tr)
+                if park is not None:
+                    dump_move(reached, park)
+                print("   [miss] %r reached col%d, not %d — parked at col%s"
+                      % (pl, reached, s, park))
             ctl["down"].tap()
             if reached == s:
                 for i in range(len(lt)):
@@ -424,13 +612,42 @@ def tetris(altdriver):
             print("   place %r cols%d..%d reached%d"
                   % (pl, s, s + len(lt) - 1, reached))
         else:
-            dump_col = safe_dump_col(len(pl), filled, anchor, tr)
+            # Is this really a WRONG piece, or the NEXT word's first piece? The
+            # game spawns it a beat before the word panel changes, and it was
+            # dumped as junk every time (user, 2026-11-22: "the first duo is
+            # always taken to the right" -- 'gu' of 'guess' parked at cols 6-7).
+            # So: word built, or panel/progress moved on -> wait for the new word.
+            next_full, _next_mask = read_word()
+            if (all(verified) or next_full != cur_full
+                    or progress()[0] != word_prog):
+                if time.time() - word_since < STUCK_WORD_S:
+                    time.sleep(0.15)
+                    continue
+            dump_col = None
+            if flush:
+                # Into the bottom row's gaps, so it fills up and the game clears it.
+                gaps = [c for c in range(G - len(pl) + 1)
+                        if all(cc not in onboard for cc in range(c, c + len(pl)))]
+                if gaps:
+                    dump_col = min(gaps, key=lambda c: abs(c - anchor))
+                else:
+                    # No gap fits this piece: any LEVEL spot, word columns
+                    # included (the row is being flushed anyway), so it never
+                    # leaves a hole that would keep the row from filling.
+                    tops = column_tops(skip={(anchor + i, tr) for i in range(len(pl))})
+                    level = [c for c in range(G - len(pl) + 1)
+                             if len({tops.get(cc, -1) for cc in range(c, c + len(pl))}) == 1
+                             and tops.get(c, -1) < len(geo["rowy"]) - 3]
+                    if level:
+                        dump_col = min(level, key=lambda c: (tops.get(c, -1), abs(c - anchor)))
+            if dump_col is None:
+                dump_col = safe_dump_col(len(pl), verified, anchor, tr)
             if dump_col is None:                 # no safe spot: the old rotation
                 dump_col = DUMP_START + (dump_i % max(1, G - DUMP_START))
                 dump_i += 1
             dump_move(anchor, dump_col)
             ctl["down"].tap()
-            print("   dump %r -> col%d" % (pl, dump_col))
+            print("   %s %r -> col%d" % ("flush" if flush else "dump", pl, dump_col))
         last_act = time.time()
         time.sleep(0.5)
 
