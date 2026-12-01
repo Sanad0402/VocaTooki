@@ -615,15 +615,34 @@ def api_suite_case_delete(tc_id):
     return jsonify({**tree, **pruned})
 
 
+def _start_local_run(cfg):
+    """Prepare where the run plays (runner/targets: WebGL / Android; the Editor is
+    untouched), then start it on THIS process's manager. Returns (ok, payload, http)."""
+    from runner import targets
+    if manager.is_running():
+        return False, {"error": "A run is already in progress."}, 409
+    prep_log = []
+    if not cfg.get("dry_run"):
+        try:
+            targets.prepare(cfg.get("target"), cfg, log=prep_log.append)
+        except targets.TargetError as exc:
+            return False, {"error": f"Could not prepare the "
+                                    f"{targets.TARGETS.get((cfg.get('target') or 'editor'), {}).get('label', 'target')}: {exc}",
+                           "prep": prep_log}, 400
+    cfg["prep_log"] = prep_log
+    ok, payload = manager.start(cfg)
+    payload["prep"] = prep_log
+    if not ok:
+        # 409 when a run is active, 400 for validation problems.
+        return False, payload, (409 if "in progress" in (payload.get("error", "")) else 400)
+    return True, payload, 200
+
+
 @app.route("/api/run", methods=["POST"])
 def api_run():
     cfg = request.get_json(force=True, silent=True) or {}
-    ok, payload = manager.start(cfg)
-    if not ok:
-        # 409 when a run is active, 400 for validation problems.
-        code = 409 if "in progress" in (payload.get("error", "")) else 400
-        return jsonify(payload), code
-    return jsonify(payload)
+    ok, payload, code = _start_local_run(cfg)
+    return jsonify(payload), code
 
 
 @app.route("/api/run/preview", methods=["POST"])
@@ -851,6 +870,152 @@ def api_preflight():
     return jsonify({"ok": manager._preflight(host, port, timeout=1.5)})
 
 
+# ---- one click: game in the Unity Editor + AltTester ------------------------
+# runner/unity_launcher.py does the work (also behind the desktop shortcuts):
+# AltTester Desktop up, Unity opened on the game (or asked, if already open),
+# Play mode from the first build scene, one short driver check at the end.
+
+@app.route("/api/unity/launch", methods=["POST"])
+def api_unity_launch():
+    from runner import unity_launcher
+    game = (request.get_json(silent=True) or {}).get("game", "vt")
+    if manager.is_running():
+        return jsonify({"ok": False, "error": "A run is in progress - stop it first."}), 409
+    try:
+        unity_launcher.launch(game)
+        return jsonify({"ok": True, **unity_launcher.status(game)})
+    except unity_launcher.LaunchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.route("/api/unity/status")
+def api_unity_status():
+    from runner import unity_launcher
+    try:
+        return jsonify({"ok": True, **unity_launcher.status(request.args.get("game", "vt"))})
+    except unity_launcher.LaunchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+# ---- run slots: two runs side by side ---------------------------------------
+# Slot A is this process (every existing route is slot A). Slot B is a worker:
+# the same run_panel.py started with ``--worker 5001`` and proxied here. See
+# runner/slots.py for why a second run needs its own process.
+_PANEL_STARTED = time.time()
+IS_WORKER = "--worker" in sys.argv
+_slot_mgr = None
+
+
+def _slots():
+    global _slot_mgr
+    if _slot_mgr is None:
+        from runner.slots import SlotManager
+        _slot_mgr = SlotManager(panel_started=_PANEL_STARTED)
+    return _slot_mgr
+
+
+def _slot_local(slot):
+    if slot not in ("A", "B"):
+        abort(404)
+    return slot == "A" or IS_WORKER
+
+
+@app.route("/api/worker")
+def api_worker():
+    return jsonify({"worker": IS_WORKER, "started": _PANEL_STARTED, "pid": os.getpid()})
+
+
+@app.route("/api/slots")
+def api_slots():
+    if IS_WORKER:
+        return jsonify({"slots": []})
+    return jsonify({"slots": _slots().list(manager.snapshot())})
+
+
+@app.route("/api/slot/<slot>/run", methods=["POST"])
+def api_slot_run(slot):
+    cfg = request.get_json(force=True, silent=True) or {}
+    if _slot_local(slot):
+        ok, payload, code = _start_local_run(cfg)
+        return jsonify(payload), code
+    sm = _slots()
+    try:
+        sm.ensure_worker(slot, log=logger.info)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+    code, payload = sm.request(slot, "POST", "/api/run", cfg, timeout=900)
+    return jsonify(payload), code
+
+
+@app.route("/api/slot/<slot>/stop", methods=["POST"])
+def api_slot_stop(slot):
+    if _slot_local(slot):
+        return jsonify({"stopped": manager.stop()})
+    code, payload = _slots().request(slot, "POST", "/api/stop", {}, timeout=30)
+    return jsonify(payload), code
+
+
+@app.route("/api/slot/<slot>/status")
+def api_slot_status(slot):
+    if _slot_local(slot):
+        return jsonify(manager.snapshot())
+    code, payload = _slots().request(slot, "GET", "/api/status", timeout=10)
+    if code == 503:
+        # No worker yet (they start on demand, and a panel restart leaves B off):
+        # that is an idle slot, not an error.
+        return jsonify({"state": "offline", "error": None, "progress": {}, "results": [], "cases": [],
+                        "report_txt": False, "report_html": False, "event_count": 0, "target": None})
+    return jsonify(payload), code
+
+
+@app.route("/api/slot/<slot>/stream")
+def api_slot_stream(slot):
+    if _slot_local(slot):
+        return api_stream()
+    return Response(_slots().stream(slot, "/api/stream"), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.route("/api/slot/<slot>/report.<kind>")
+def api_slot_report(slot, kind):
+    if kind not in ("txt", "html"):
+        abort(404)
+    if _slot_local(slot):
+        return api_report_html() if kind == "html" else api_report_txt()
+    code, ctype, data = _slots().raw(slot, f"/api/report.{kind}")
+    return Response(data, status=code, mimetype=ctype.split(";")[0])
+
+
+# ---- where a run plays: targets, builds, Android devices ---------------------
+
+@app.route("/api/targets")
+def api_targets():
+    from runner import targets
+    return jsonify(targets.status())
+
+
+@app.route("/api/builds")
+def api_builds():
+    from runner import targets
+    return jsonify({"builds": targets.list_builds()})
+
+
+@app.route("/api/android/status")
+def api_android_status():
+    from runner import android_device
+    return jsonify(android_device.status())
+
+
+@app.route("/api/android/connect", methods=["POST"])
+def api_android_connect():
+    """Start BlueStacks (if needed) and attach adb; long, so the page shows a spinner."""
+    from runner import android_device
+    try:
+        return jsonify({"ok": True, "serial": android_device.connect_bluestacks()})
+    except android_device.AndroidError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
 # ---- run screenshots (per-run folders, capped) ----------------------------
 # Distinct from /api/screenshots/<name>, which serves the FLAT failure frames.
 # These are the milestone frames a run captures into reports/screenshots/<run>/.
@@ -936,15 +1101,24 @@ if __name__ == "__main__":
     # code kept serving port 5000 (the old process owned the port while the
     # fresh one silently failed to bind). Refuse loudly instead.
     import socket
+    port = 5000
+    if IS_WORKER:
+        # A run slot: the same panel on another port, driven by the main panel's
+        # /api/slot/B/... proxy (runner/slots.py). Never opened in a browser.
+        port = int(sys.argv[sys.argv.index("--worker") + 1])
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        probe.bind(("127.0.0.1", 5000))
+        probe.bind(("127.0.0.1", port))
         probe.close()
     except OSError:
-        print("Another runner panel is ALREADY serving http://127.0.0.1:5000 — "
+        print(f"Another runner panel is ALREADY serving http://127.0.0.1:{port} — "
               "not starting a second one.\n"
               "Close the other window (or kill the old python process) and retry.")
         raise SystemExit(1)
+    if IS_WORKER:
+        print(f"Runner panel WORKER (run slot) on http://127.0.0.1:{port}")
+        app.run(host="127.0.0.1", port=port, threaded=True, debug=False)
+        raise SystemExit(0)
     print("Runner panel: http://127.0.0.1:5000")
     # threaded=True so SSE streaming + background run thread coexist with requests.
     # Localhost by default. Set PANEL_HOST=0.0.0.0 to let the team reach

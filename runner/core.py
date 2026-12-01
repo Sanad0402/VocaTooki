@@ -260,6 +260,7 @@ class RunManager:
                 "report_txt": bool(self.report_txt),
                 "report_html": bool(self.report_html),
                 "event_count": len(self.events),
+                "target": getattr(self, "_target", None),
             }
 
     # ---- planning --------------------------------------------------------
@@ -373,6 +374,10 @@ class RunManager:
         if game not in games.GAMES:
             return False, {"error": f"Unknown game '{cfg.get('game')}'."}
         cfg["game"] = self._game = game
+        # Where the run plays (runner/targets prepared it and pinned app_id/platform).
+        self._target = {"target": (cfg.get("target") or "editor"), "platform": cfg.get("platform"),
+                        "app_id": cfg.get("app_id"), "build_id": cfg.get("build_id"),
+                        "device": cfg.get("device")}
         if game != games.DEFAULT_GAME and cfg.get("run_type") == "guest":
             return False, {"error": f"Guest runs exist only for Voca Tooki so far, "
                                     f"not {games.GAMES[game]['label']}."}
@@ -388,6 +393,8 @@ class RunManager:
             return False, {"error": " ".join(errors)}
 
         self.reset()
+        for line in cfg.get("prep_log") or []:     # what runner/targets did before this run
+            self._log(line)
         self._email_after = bool(cfg.get("email_report"))
         plan = self.build_plan(cfg)
 
@@ -468,6 +475,8 @@ class RunManager:
             return False, {"error": msg}
 
         self.reset()
+        for line in cfg.get("prep_log") or []:     # what runner/targets did before this run
+            self._log(line)
         self._email_after = bool(cfg.get("email_report"))
         with self._lock:
             self.cases = [self._case_row(i, c) for i, c in enumerate(cases)]

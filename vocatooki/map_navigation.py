@@ -437,6 +437,7 @@ def open_feature(altdriver, feature, username=None, password=None, timeout=40,
 # that lands in that window is swallowed silently — which is why an icon press
 # could look like it did nothing at all.
 MAP_SETTLE_SECONDS = 5.0
+MAP_LOAD_WAIT_SECONDS = 20.0   # on MapScene with no icons yet: wait this long before pressing anything
 
 
 def _map_ready(altdriver, timeout=30):
@@ -650,6 +651,16 @@ def return_to_map(altdriver, max_steps=8):
         if _find_level_icons(altdriver):
             logging.info("[Map Navigation] Back on the map.")
             return True
+        # Already on the map scene, icons not spawned yet (a slow load: headless WebGL,
+        # a busy CPU). The map's own BackButton exists before its icons do, and pressing
+        # it here leaves for the hub - then GO-Map, then Back again, until the steps run
+        # out (seen 2026-11-30, 4 round trips). Wait for the icons instead of pressing.
+        if scenes._current_scene(altdriver) == scene_names.MAP_SCENE:
+            if _map_ready(altdriver, timeout=MAP_LOAD_WAIT_SECONDS):
+                logging.info(f"[Map Navigation] Back on the map (icons appeared after a wait, step {step + 1}).")
+                return True
+            logging.warning(f"[Map Navigation] on MapScene but no level icons after "
+                            f"{MAP_LOAD_WAIT_SECONDS}s - trying the close/back buttons")
         clicked = None
         for name in _BACK_BUTTON_NAMES:
             try:

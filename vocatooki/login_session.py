@@ -18,6 +18,11 @@ def login(altdriver, username=None, password=None, timeout=30):
     # exists once logged in. Calling it on the login/start screen raises
     # ComponentNotFoundException, so we guard the call.
     if not scenes._login_screen_visible(altdriver):
+        # From a feature scene the Logout call alone can leave the app where it is
+        # (WebGL 5.0.0, 2026-11-30: called from MapScene, still MapScene 30s later;
+        # the same call from the hub/Treasure Island worked). Back out to the hub first.
+        if scenes._current_scene(altdriver) not in (scene_names.START_SCENE, None):
+            return_to_start(altdriver)
         try:
             ui_actions.call_method(altdriver, "AltTesterUtils", "Logout")
             time.sleep(3)

@@ -159,6 +159,24 @@ Reports are written to `REPORTS_DIR` (default `~/Downloads/reports`).
 
 ---
 
+## 8. Where a run plays — "Run on", builds, and the two slots (since 2026-11-30)
+
+The Run dialog asks **Run on** before every real run:
+
+| Run on | What the panel does before the run | Notes |
+|---|---|---|
+| **Unity Editor** | Nothing — exactly as before. The run connects to the Editor app AltTester Desktop already has. Open it with **▶ Unity + AltTester** in the top bar (or the Desktop shortcuts). | Default. |
+| **WebGL build** | Serves the chosen build on `http://127.0.0.1:8090/`, opens it in a **headless test browser** (own Chrome profile, web security off so the game can call the API), waits for the new app to connect to AltTester Desktop and **pins the run to that app** (`app_id`). | Headless on purpose: a covered/hidden tab is drawn ~1 fps and every AltTester call then takes seconds (timed activities are lost). Tick *show the browser window* only to watch, and keep it in front. |
+| **Android build** | Installs the chosen APK on the device (BlueStacks is started when nothing is plugged in), `adb reverse tcp:13000`, launches the game, waits for it to connect, pins the run to it. | Needs an Android AltTester build (below). |
+
+**Build picker** — newest build first; older builds stay selectable. Builds come from `C:\Work\AltTester Builds\<version>_<sha>\{Android,WebGL}\` (made by `build_alttester.ps1`, Android + WebGL in parallel, each in its own worktree — never the dev checkout, and AltTester never reaches a store build). Today's WebGL builds under `C:\Work\builds\alttester\webgl\` are listed too.
+
+**Slots** — two runs can play side by side (AltTester's licence allows 2 connected apps). Slot A is the panel itself; Slot B is a worker process the panel starts on demand. The slot bar above the progress card switches the view (progress, results, live log, report) between them; a new run goes to the first free slot, and the dialog says which. Each slot is pinned to its own app, so two apps are never mixed up.
+
+**Top-bar chips** — AltTester Desktop running / apps connected (n of 2) / local web server / Android devices seen by adb.
+
+Command line equivalents: `.venv\Scripts\python Scripts\serve_webgl.py --test-browser` (serve + visible test browser), `Scripts\webgl_smoke.py` (taps-only smoke on a WebGL app), `build_alttester.ps1 -Platforms android,webgl [-KeepAddressablesCache]`.
+
 ## The app itself
 
 [APP_MAP.md](APP_MAP.md) documents what the automation sees inside the game —

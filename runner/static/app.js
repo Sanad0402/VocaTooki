@@ -16,6 +16,15 @@ let EXPANDED = new Set();   // folder ids currently expanded (default: all colla
 let evtSource = null;
 let statusTimer = null;
 
+// Run slots: two runs can play side by side (AltTester allows 2 connected apps).
+// SLOT is the slot the page is LOOKING at; every run/stop/status/stream/report
+// call goes through slotApi() so the same view code serves either slot.
+let SLOT = "A";
+let RUN_SLOT = "A";          // the slot the next run will start in (first free one)
+let SLOTS_RUNNING = 0;
+const LS_TARGET = "vt_runner_target";   // "Run on" picked in the Run dialog last time
+const slotApi = (p) => `/api/slot/${SLOT}/${p}`;
+
 // ---------------------------------------------------------------- init
 async function init() {
   CONFIG = await (await fetch("/api/config")).json();
@@ -167,10 +176,14 @@ async function init() {
   loadShots();
   pollAltTester();
   setInterval(pollAltTester, 20000);
+  initUnityLaunch();
+  initSlots();
+  pollEnv();
+  setInterval(pollEnv, 20000);
 
-  const snap = await (await fetch("/api/status")).json();
+  const snap = await (await fetch(slotApi("status"))).json();
   applyState(snap.state);
-  if (snap.state === "running") openStream();
+  if (snap.state === "running") { openStream(); startStatusPolling(); }
   renderFromSnapshot(snap);
   if (snap.report_html || snap.report_txt) showReports();
   loadRuns();
@@ -210,6 +223,62 @@ async function pollAltTester() {
   } catch (e) {
     dot.className = "dot";
   }
+}
+
+// ---------------------------------------------------------------- Unity + AltTester
+// One click: AltTester Desktop up, the game opened in Unity (or asked, if open),
+// Play mode with AltTester, then one short driver check (runner/unity_launcher.py).
+let unityPoll = null;
+
+function showUnityStatus(s) {
+  const msg = $("unity-msg"), btn = $("btn-unity");
+  const busy = ["starting", "waiting", "verifying"].includes(s.phase);
+  btn.disabled = busy;
+  msg.className = "unity-msg " + (s.phase === "ready" ? "ok" : s.phase === "failed" ? "bad" : "");
+  msg.textContent = s.message || "";
+  msg.title = (s.steps || []).join("\n");
+  return busy;
+}
+
+async function pollUnity(game) {
+  try {
+    const s = await (await fetch(`/api/unity/status?game=${encodeURIComponent(game)}`)).json();
+    if (!showUnityStatus(s)) {
+      clearInterval(unityPoll); unityPoll = null;
+      pollAltTester();
+    }
+  } catch (_) { /* panel restarting - keep polling */ }
+}
+
+async function launchUnity() {
+  const game = $("unity-game").value;
+  try { localStorage.setItem("unityGame", game); } catch (_) {}
+  $("btn-unity").disabled = true;
+  $("unity-msg").className = "unity-msg";
+  $("unity-msg").textContent = "Starting…";
+  const res = await fetch("/api/unity/launch", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ game }),
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    showUnityStatus({ phase: "failed", message: data.error || "Launch failed" });
+    return;
+  }
+  showUnityStatus(data);
+  if (unityPoll) clearInterval(unityPoll);
+  unityPoll = setInterval(() => pollUnity(game), 2000);
+}
+
+function initUnityLaunch() {
+  const btn = $("btn-unity");
+  if (!btn) return;
+  try { const g = localStorage.getItem("unityGame"); if (g) $("unity-game").value = g; } catch (_) {}
+  btn.addEventListener("click", launchUnity);
+  // Resume showing a launch that is still going (page refreshed mid-launch).
+  fetch(`/api/unity/status?game=${encodeURIComponent($("unity-game").value)}`)
+    .then(r => r.json())
+    .then(s => { if (s.ok && showUnityStatus(s)) unityPoll = setInterval(() => pollUnity($("unity-game").value), 2000); })
+    .catch(() => {});
 }
 
 function showPane(which) {
@@ -858,6 +927,9 @@ async function startRun(dryRun) {
     const shots = await askShots(cfg);
     if (!shots) return;                       // dialog cancelled -> no run
     Object.assign(cfg, shots);
+    // A real run goes to the first FREE slot (the dialog said which); the view follows it.
+    if (!RUN_SLOT) { showError("Both run slots are busy — stop one first."); return; }
+    if (RUN_SLOT !== SLOT) await selectSlot(RUN_SLOT);
   }
 
   if (evtSource) { evtSource.close(); evtSource = null; }
@@ -866,19 +938,26 @@ async function startRun(dryRun) {
   $("reports").classList.add("hidden");
   updateFailFlag([]);
   showPane("results");
-  setProgress(0, "Starting…");
+  const target = cfg.target && cfg.target !== "editor" ? cfg.target : "";
+  setProgress(0, target ? `Preparing the ${target} target (build, app, AltTester connection)…` : "Starting…");
 
-  const res = await fetch("/api/run", {
+  const res = await fetch(slotApi("run"), {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg),
   });
   const data = await res.json();
-  if (!res.ok) { showError(data.error || "Failed to start run."); return; }
+  if (!res.ok) {
+    // What the target preparation did before it gave up is worth seeing.
+    (data.prep || []).forEach((line) => appendLog(line, ""));
+    showError(data.error || "Failed to start run.");
+    setProgress(0, "Not started.");
+    return;
+  }
 
   openStream();
-  if (!dryRun) { applyState("running"); startStatusPolling(); }
+  if (!dryRun) { applyState("running"); startStatusPolling(); refreshSlotBar(); }
 }
 
-async function stopRun() { await fetch("/api/stop", { method: "POST" }); }
+async function stopRun() { await fetch(slotApi("stop"), { method: "POST" }); }
 
 // ------------------------------------------------- screenshots for this run
 // Asked once, right after Run is clicked: one camera checkbox per case that
@@ -891,6 +970,7 @@ function askShots(cfg) {
   if (!modal) return Promise.resolve({});     // no dialog markup -> run as before
   return new Promise((resolve) => {
     SHOTS_RESOLVE = resolve;
+    renderTargetChoice();
     renderGameChoice(cfg);
     renderApiChoice();
     renderShotsDialog(cfg);
@@ -1033,11 +1113,141 @@ function readApiChoice() {
 }
 
 function readShotsDialog() {
+  // "Run on" + build ride along with the screenshot choice (same dialog, same merge).
+  const target = readTargetChoice();
+  try { localStorage.setItem(LS_TARGET, target); } catch (e) {}
+  const buildRow = $("sm-build-row");
+  const extra = { target, build_id: (buildRow && !buildRow.classList.contains("hidden") && $("sm-build")) ? $("sm-build").value : "",
+                  webgl_show_browser: !!($("sm-webgl-show") && $("sm-webgl-show").checked) };
   const boxes = [...document.querySelectorAll("#sm-list .shot-box")];
-  if (boxes.some((b) => b.dataset.lesson)) return { shots_enabled: boxes[0].checked };
-  // No boxes at all (resolve failed) -> send nothing and keep the default.
-  if (!boxes.length) return {};
-  return { shot_cases: boxes.filter((b) => b.checked).map((b) => b.dataset.tc) };
+  if (boxes.some((b) => b.dataset.lesson)) return { ...extra, shots_enabled: boxes[0].checked };
+  // No boxes at all (resolve failed) -> keep the screenshot default.
+  if (!boxes.length) return extra;
+  return { ...extra, shot_cases: boxes.filter((b) => b.checked).map((b) => b.dataset.tc) };
+}
+
+// ------------------------------------------------------- where this run plays
+// "Run on": Unity Editor (as today, nothing prepared) | WebGL build | Android build.
+// The builds come from C:\Work\AltTester Builds (newest first); the slot note says
+// which slot the run will start in.
+let TARGETS_INFO = { targets: [], builds: [] };
+
+function savedTarget() {
+  let v = "";
+  try { v = localStorage.getItem(LS_TARGET) || ""; } catch (e) {}
+  return ["editor", "webgl", "android"].includes(v) ? v : "editor";
+}
+
+async function renderTargetChoice() {
+  const box = $("sm-target");
+  if (!box) return;
+  try { TARGETS_INFO = await (await fetch("/api/targets")).json(); } catch (e) { TARGETS_INFO = { targets: [], builds: [] }; }
+  const current = savedTarget();
+  box.innerHTML = (TARGETS_INFO.targets || []).map((t) => `<label class="api-opt">
+      <input type="radio" name="sm-target" value="${escapeAttr(t.key)}" ${t.key === current ? "checked" : ""}>
+      <b>${escapeHtml(t.label)}</b></label>`).join("");
+  box.querySelectorAll('input[name="sm-target"]').forEach((r) => r.addEventListener("change", () => applyTargetChoice(r.value)));
+  applyTargetChoice(current);
+
+  let slots = [];
+  try { slots = (await (await fetch("/api/slots")).json()).slots || []; } catch (e) {}
+  const busy = slots.filter((s) => s.state === "running");
+  const free = slots.find((s) => s.state !== "running");
+  RUN_SLOT = free ? free.id : null;
+  const note = $("sm-slot-note");
+  if (note) {
+    note.textContent = RUN_SLOT
+      ? `Will run in Slot ${RUN_SLOT}` + (busy.length ? ` — Slot ${busy[0].id} keeps running (two apps at once is AltTester's limit).` : ".")
+      : "Both slots are running — stop one first.";
+  }
+  const start = $("sm-start");
+  if (start) start.disabled = !RUN_SLOT;
+}
+
+function applyTargetChoice(key) {
+  const spec = (TARGETS_INFO.targets || []).find((t) => t.key === key) || {};
+  const hint = $("sm-target-hint");
+  if (hint) hint.textContent = spec.hint || "";
+  const want = key === "webgl" ? "WebGL" : (key === "android" ? "Android" : null);
+  const row = $("sm-build-row");
+  if (!row) return;
+  const showRow = $("sm-webgl-show-row");
+  if (showRow) showRow.classList.toggle("hidden", key !== "webgl");
+  if (!want) { row.classList.add("hidden"); return; }
+  const builds = (TARGETS_INFO.builds || []).filter((b) => b.platforms && b.platforms[want] && b.platforms[want].ok);
+  const sel = $("sm-build");
+  sel.innerHTML = builds.length
+    ? builds.map((b, i) => `<option value="${escapeAttr(b.id)}">${i === 0 ? "newest · " : ""}${escapeHtml(b.version || "")} ${escapeHtml(b.commit || "")} · ${escapeHtml((b.builtAt || "").replace("T", " ").slice(0, 16))}</option>`).join("")
+    : '<option value="">no build yet</option>';
+  const noteEl = $("sm-build-note");
+  if (noteEl) noteEl.textContent = builds.length ? "" : `no ${want} AltTester build yet — run build_alttester.ps1`;
+  row.classList.remove("hidden");
+}
+
+function readTargetChoice() {
+  const on = document.querySelector('#sm-target input[name="sm-target"]:checked');
+  return on ? on.value : savedTarget();
+}
+
+// ------------------------------------------------------- run slots (view + bar)
+function initSlots() {
+  document.querySelectorAll("#slotbar .slot").forEach((b) => b.addEventListener("click", () => selectSlot(b.dataset.slot)));
+  refreshSlotBar();
+  setInterval(refreshSlotBar, 4000);
+}
+
+async function refreshSlotBar() {
+  let slots = [];
+  try { slots = (await (await fetch("/api/slots")).json()).slots || []; } catch (e) { return; }
+  SLOTS_RUNNING = slots.filter((s) => s.state === "running").length;
+  slots.forEach((s) => {
+    const el = $("slot-state-" + s.id);
+    if (!el) return;
+    const t = s.target && s.target.target && s.target.target !== "editor" ? ` · ${s.target.target}` : "";
+    el.textContent = (s.state || "offline") + t;
+    const btn = el.closest(".slot");
+    if (btn) btn.classList.toggle("running", s.state === "running");
+  });
+  const run = $("btn-run");
+  if (run) run.disabled = SLOTS_RUNNING >= 2;
+}
+
+async function selectSlot(id) {
+  if (id === SLOT) return;
+  SLOT = id;
+  document.querySelectorAll("#slotbar .slot").forEach((b) => b.classList.toggle("on", b.dataset.slot === id));
+  if (evtSource) { evtSource.close(); evtSource = null; }
+  stopStatusPolling();
+  $("log").innerHTML = ""; $("results").innerHTML = ""; $("reports").classList.add("hidden");
+  setProgress(0, "Not started.");
+  let snap = {};
+  try { snap = await (await fetch(slotApi("status"))).json(); } catch (e) {}
+  applyState(snap.state || "idle");
+  renderFromSnapshot(snap);
+  if (snap.report_html || snap.report_txt) showReports();
+  if (snap.state === "running") { openStream(); startStatusPolling(); }   // the stream replays the log
+}
+
+// ------------------------------------------------------- environment chips
+function setChip(id, text, cls) { const el = $(id); if (!el) return; el.textContent = text; el.className = "chip " + cls; }
+
+async function pollEnv() {
+  try {
+    const t = await (await fetch("/api/targets")).json();
+    const n = (t.apps || []).length;
+    setChip("chip-apps", `apps ${n}/2`, n ? "ok" : "off");
+    $("chip-apps").title = n ? (t.apps || []).map((a) => `${a.platform} ${a.app_id}`).join("\n") : "No app connected to AltTester Desktop";
+    setChip("chip-web", `Web :${t.web_port}`, t.web_server ? "ok" : "off");
+  } catch (e) {}
+  try {
+    const u = await (await fetch("/api/unity/status?game=vt")).json();
+    setChip("chip-desktop", "Desktop", u.desktop_running ? "ok" : "bad");
+  } catch (e) {}
+  try {
+    const a = await (await fetch("/api/android/status")).json();
+    const live = (a.devices || []).filter((d) => d.state === "device");
+    setChip("chip-android", live.length ? `Android · ${live.map((d) => d.model || d.serial).join(", ")}` : "Android · none", live.length ? "ok" : "off");
+  } catch (e) {}
 }
 
 // ------------------------------------------------------- screenshot gallery
@@ -1097,7 +1307,7 @@ async function deleteShots(runId) {
 // ---------------------------------------------------------------- stream
 function openStream() {
   if (evtSource) evtSource.close();
-  evtSource = new EventSource("/api/stream");
+  evtSource = new EventSource(slotApi("stream"));
   evtSource.onmessage = (e) => { let evt; try { evt = JSON.parse(e.data); } catch (_) { return; } handleEvent(evt); };
   evtSource.onerror = () => {};
 }
@@ -1113,7 +1323,7 @@ function handleEvent(evt) {
     case "end":
       applyState(evt.state);
       if (evtSource) { evtSource.close(); evtSource = null; }
-      stopStatusPolling(); refreshStatusOnce(); loadRuns(); loadShots(); break;
+      stopStatusPolling(); refreshStatusOnce(); loadRuns(); loadShots(); refreshSlotBar(); break;
   }
 }
 
@@ -1177,7 +1387,7 @@ async function refreshStatusOnce() {
     // Frames land while the run is going — pick them up before re-rendering so
     // a case shows its screenshots as soon as they exist.
     await loadShots();
-    const snap = await (await fetch("/api/status")).json();
+    const snap = await (await fetch(slotApi("status"))).json();
     renderFromSnapshot(snap);
     if (snap.report_html || snap.report_txt) showReports();
     if (["done", "error", "stopped"].includes(snap.state)) { applyState(snap.state); stopStatusPolling(); }
@@ -1368,8 +1578,8 @@ function updateFailFlagEntries(n) {
 
 function showReports() {
   $("reports").classList.remove("hidden");
-  $("link-html").href = "/api/report.html?t=" + Date.now();
-  $("link-txt").href = "/api/report.txt?t=" + Date.now();
+  $("link-html").href = slotApi("report.html") + "?t=" + Date.now();
+  $("link-txt").href = slotApi("report.txt") + "?t=" + Date.now();
 }
 
 // ---------------------------------------------------------------- ui state
@@ -1377,7 +1587,8 @@ function applyState(state) {
   const badge = $("state-badge");
   badge.className = "badge " + state; badge.textContent = state;
   const running = state === "running";
-  $("btn-run").disabled = running; $("btn-dry").disabled = running; $("btn-stop").disabled = !running;
+  // Run stays enabled while a slot is free (the next run goes there); Stop acts on the viewed slot.
+  $("btn-run").disabled = SLOTS_RUNNING >= 2; $("btn-dry").disabled = running; $("btn-stop").disabled = !running;
   if (!running) { const nl = $("now-line"); if (nl) nl.classList.add("hidden"); }
 }
 

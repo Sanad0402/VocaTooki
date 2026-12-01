@@ -7,6 +7,8 @@ reachable as utilsdemo.<name>.
 import logging
 import time
 
+from alttester import By
+
 from vocatooki import guest_flow, scene_names, ui_actions
 
 
@@ -19,12 +21,67 @@ def _login_screen_visible(altdriver):
     return all(ui_actions.find_element(altdriver, name) is not None for name in LOGIN_SCREEN_FIELDS)
 
 
+# The WebGL build opens on a landing (Start FREE trial / Login / Ministry of
+# Education / Sign up); the login form is behind its Login button. Verified live
+# 2026-11-30 on WebGL 5.0.0. NOT the side "SwitchUserButton" - a different control.
+WEBGL_LANDING_LOGIN_PATH = "//ChoosePanel/Login"
+LANDING_TAP_INTERVAL = 6.0       # re-tap only if the landing is STILL up this long after a tap
+LANDING_STEADY_SECONDS = 1.0     # the button must stay up this long before the first tap
+LANDING_EXTRA_SECONDS = 45.0     # WebGL builds the landing + form slowly: extra window once seen
+
+
+def _landing_login_button(altdriver):
+    """The WebGL landing's Login button when it is showing, else None."""
+    try:
+        for obj in altdriver.find_objects(By.PATH, WEBGL_LANDING_LOGIN_PATH):
+            if obj.enabled:
+                return obj
+    except Exception:                                # noqa: BLE001 - not on the landing
+        pass
+    return None
+
+
 def _wait_for_login_screen(altdriver, timeout=30, poll=0.5):
-    """Poll until the login screen is fully shown, or timeout. Returns bool."""
-    end = time.time() + timeout
+    """Poll until the login screen is fully shown, or timeout. Returns bool.
+
+    WebGL opens on a landing whose Login button leads to the form, and builds
+    both slowly. So, only when that landing is seen:
+      * the deadline is extended once by LANDING_EXTRA_SECONDS;
+      * Login is tapped (live screen position) only after the button has stayed
+        up LANDING_STEADY_SECONDS - a tap into the fade-in is wasted;
+      * it is re-tapped only while the landing is STILL showing
+        LANDING_TAP_INTERVAL after the last tap. Never blindly: once the form is
+        up, that spot is over the form (near SIGN UP).
+    Platforms without the landing behave exactly as before.
+    (Seen live 2026-11-30: the tap reported "'BG' is in the way" yet DID open
+    the form - the form was just slower than the old fixed 30s.)
+    """
+    started = time.time()
+    end = started + timeout
+    extended = False
+    first_seen = None
+    last_tap = 0.0
     while time.time() < end:
         if _login_screen_visible(altdriver):
+            if last_tap:
+                logging.info(f"[Login] login form up {time.time() - last_tap:.1f}s after the landing tap "
+                             f"({time.time() - started:.1f}s in total)")
             return True
+        button = _landing_login_button(altdriver)
+        if button is None:
+            first_seen = None
+        else:
+            now = time.time()
+            if first_seen is None:
+                first_seen = now
+            if not extended:
+                end = max(end, now + LANDING_EXTRA_SECONDS)
+                extended = True
+                logging.info(f"[Login] WebGL landing showing - waiting up to {LANDING_EXTRA_SECONDS:.0f}s more for the form")
+            steady = now - first_seen >= LANDING_STEADY_SECONDS
+            if steady and now - last_tap >= LANDING_TAP_INTERVAL:
+                ui_actions.press_on_screen(altdriver, button, label="landing Login")
+                last_tap = time.time()
         time.sleep(poll)
     return False
 

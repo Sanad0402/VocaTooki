@@ -1,0 +1,107 @@
+"""runner/targets.py, runner/slots.py, runner/android_device.py - the offline parts."""
+
+import json
+import time
+from datetime import datetime
+
+import pytest
+
+from runner import android_device, slots, targets
+
+
+DESKTOP_LOG = """\
+2026-11-30 20:01:36: [AltTester® Server] 2026-11-30 20:01:36.2737| [Error] Connection refused: Client is probably trying to connect with the wrong protocol type.
+2026-11-30 20:01:42: [AltTester® Server] 2026-11-30 20:01:42.3600| App '__default__', 'WebGLPlayer', 'Windows 10', 'n/a' and '39D3B358' connected.
+2026-11-30 20:01:42: [AltTester® Server] 2026-11-30 20:01:42.5319| App '__default__', 'WebGLPlayer', 'Windows 10', 'n/a' and '39D3B358' connected for live update.
+2026-11-30 20:02:27: [AltTester® Server] 2026-11-30 20:02:27.2252| App '__default__', 'WebGLPlayer', 'Windows 10', 'n/a' and '39D3B34B' disconnected.
+2026-11-30 20:07:37: [AltTester® Server] 2026-11-30 20:07:37.4352| App '__default__', 'WindowsEditor', 'Windows 11  (10.0.26300) 64bit', '73e6' and '39D3B360' connected.
+2026-11-30 20:10:00: [AltTester® Server] 2026-11-30 20:10:00.0000| App '__default__', 'Android', 'Android OS 16', 'abc' and '39D3B4A0' connected.
+2026-11-30 20:11:00: [AltTester® Server] 2026-11-30 20:11:00.0000| App '__default__', 'WebGLPlayer', 'Windows 10', 'n/a' and '39D3B358' disconnected.
+"""
+
+
+@pytest.fixture
+def desktop_logs(tmp_path, monkeypatch):
+    (tmp_path / "20261130200000.log").write_text(DESKTOP_LOG, encoding="utf-8")
+    monkeypatch.setattr(targets, "DESKTOP_LOGS", tmp_path)
+    return tmp_path
+
+
+def test_desktop_apps_tracks_connect_and_disconnect(desktop_logs):
+    live = targets.desktop_apps()
+    assert live == {"39D3B360": "WindowsEditor", "39D3B4A0": "Android"}   # 358 disconnected, 34B never live
+
+
+def test_desktop_apps_since_filters_by_connect_time(desktop_logs):
+    since = datetime(2026, 11, 30, 20, 9, 0)
+    assert targets.desktop_apps(since) == {"39D3B4A0": "Android"}
+
+
+def test_wait_for_app_picks_the_platform(desktop_logs):
+    since = datetime(2026, 11, 30, 20, 0, 0)
+    assert targets.wait_for_app("Android", since, timeout=1, log=lambda *_: None) == "39D3B4A0"
+    with pytest.raises(targets.TargetError):
+        targets.wait_for_app("WebGLPlayer", since, timeout=1, log=lambda *_: None)   # 358 is gone
+
+
+def test_list_builds_reads_new_layout_and_legacy_webgl(tmp_path, monkeypatch):
+    root = tmp_path / "AltTester Builds"
+    new = root / "5.0.0_37057c2fc"
+    new.mkdir(parents=True)
+    (new / "builds.json").write_text(json.dumps({
+        "version": "5.0.0", "commit": "37057c2fc34974da", "builtAt": "2026-11-30T23:00:00",
+        "platforms": [{"platform": "Android", "ok": True, "artifact": str(new / "Android" / "a.apk"),
+                       "output": str(new / "Android"), "summary": "APK 900 MB"},
+                      {"platform": "WebGL", "ok": False, "artifact": "", "output": str(new / "WebGL"), "summary": ""}]}),
+        encoding="utf-8")
+    legacy = tmp_path / "legacy" / "5.0.0" / "20261130-1936_37057c2fc"
+    (legacy / "WebGL").mkdir(parents=True)
+    (legacy / "WebGL" / "index.html").write_text("<html>", encoding="utf-8")
+    (legacy / "build-info.json").write_text(json.dumps({"appVersion": "5.0.0", "commit": "37057c2fc",
+                                                        "builtAt": "2026-11-30T19:13:09"}), encoding="utf-8")
+    monkeypatch.setattr(targets, "BUILDS_ROOT", root)
+    monkeypatch.setattr(targets, "LEGACY_WEBGL_ROOT", tmp_path / "legacy")
+
+    builds = targets.list_builds()
+    assert [b["id"] for b in builds] == ["5.0.0_37057c2fc", "webgl-20261130-1936_37057c2fc"]   # newest first
+    assert targets.build_for("android")["output"] == str(new / "Android")
+    # The new build's WebGL failed -> the legacy WebGL build is the one to serve.
+    assert targets.build_for("webgl")["output"] == str(legacy)
+    with pytest.raises(targets.TargetError):
+        targets.build_for("webgl", "5.0.0_37057c2fc")
+
+
+def test_prepare_leaves_the_editor_target_alone():
+    cfg = {"target": "editor", "platform": "WindowsEditor", "app_id": ""}
+    assert targets.prepare("editor", dict(cfg), log=lambda *_: None) == cfg
+    with pytest.raises(targets.TargetError):
+        targets.prepare("ios", {}, log=lambda *_: None)
+
+
+def test_android_devices_parses_adb_output(monkeypatch):
+    out = ("List of devices attached\n"
+           "127.0.0.1:6610         device product:polar model:SM_S942B device:x86_64 transport_id:3\n"
+           "R58M1234ABC            unauthorized transport_id:4\n")
+    monkeypatch.setattr(android_device, "_adb", lambda *a, **k: out)
+    devs = android_device.devices()
+    assert devs == [{"serial": "127.0.0.1:6610", "state": "device", "model": "SM_S942B", "kind": "emulator"},
+                    {"serial": "R58M1234ABC", "state": "unauthorized", "model": "", "kind": "device"}]
+
+
+def test_slot_listing_marks_an_offline_worker(monkeypatch):
+    sm = slots.SlotManager(panel_started=time.time())
+    monkeypatch.setattr(sm, "_health", lambda slot: None)
+    listed = sm.list({"state": "running", "progress": {"x": 1}, "target": {"target": "webgl"}})
+    assert listed[0] == {"id": "A", "kind": "local", "state": "running", "progress": {"x": 1}, "target": {"target": "webgl"}}
+    assert listed[1]["id"] == "B" and listed[1]["state"] == "offline"
+
+
+def test_slot_proxy_reports_an_unreachable_worker():
+    sm = slots.SlotManager(panel_started=time.time())
+    sm_ports = dict(slots.WORKER_PORTS)
+    slots.WORKER_PORTS["B"] = 1          # nothing listens on port 1
+    try:
+        code, payload = sm.request("B", "GET", "/api/status", timeout=1)
+        assert code == 503 and "unreachable" in payload["error"]
+    finally:
+        slots.WORKER_PORTS.update(sm_ports)

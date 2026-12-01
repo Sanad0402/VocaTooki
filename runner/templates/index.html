@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Voca Tooki - Test Runner</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=32">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=34">
 </head>
 <body>
   <header class="topbar">
@@ -17,6 +17,20 @@
     </div>
     <span class="conn" id="alt-conn" title="AltTester server reachability (checked periodically)">
       <span id="alt-dot" class="dot"></span> <span id="alt-conn-label">AltTester</span>
+    </span>
+    <span class="unity-launch" title="Open the game in the Unity Editor and start it with AltTester (Desktop is started too if needed)">
+      <select id="unity-game" aria-label="Game to open in Unity">
+        <option value="vt">Voca Tooki</option>
+        <option value="kl">Kideo Land</option>
+      </select>
+      <button id="btn-unity" type="button" class="small">▶ Unity + AltTester</button>
+      <span id="unity-msg" class="unity-msg"></span>
+    </span>
+    <span class="envchips" id="envchips">
+      <span class="chip" id="chip-desktop" title="AltTester Desktop">Desktop</span>
+      <span class="chip" id="chip-apps" title="Apps connected to AltTester Desktop">apps 0</span>
+      <span class="chip" id="chip-web" title="Local web server for WebGL builds">Web :8090</span>
+      <span class="chip" id="chip-android" title="Android devices seen by adb">Android</span>
     </span>
     <span class="spacer"></span>
     <span id="state-badge" class="badge idle">idle</span>
@@ -152,6 +166,11 @@
 
     <!-- ================= right: operations ================= -->
     <section>
+      <div class="slotbar" id="slotbar" title="Two runs can play side by side (AltTester allows 2 connected apps). The view below shows the selected slot.">
+        <button type="button" class="slot on" data-slot="A">Slot A <span class="slot-state" id="slot-state-A">idle</span></button>
+        <button type="button" class="slot" data-slot="B">Slot B <span class="slot-state" id="slot-state-B">offline</span></button>
+        <span class="hint slot-hint">two runs side by side · each pinned to its own app</span>
+      </div>
       <div class="card">
         <div class="body">
           <p id="progress-text" class="hint">Not started.</p>
@@ -262,6 +281,21 @@
           <div id="sm-game" class="api-list"></div>
           <p id="sm-game-hint" class="hint" style="margin:6px 0 0"></p>
         </div>
+        <div class="api-pick" id="sm-target-box" style="margin-bottom:12px">
+          <div class="api-title">🖥️ Run on</div>
+          <div id="sm-target" class="api-list"></div>
+          <p id="sm-target-hint" class="hint" style="margin:6px 0 0"></p>
+          <div id="sm-build-row" class="build-row hidden">
+            <label for="sm-build">Build</label>
+            <select id="sm-build"></select>
+            <span id="sm-build-note" class="hint" style="margin:0"></span>
+          </div>
+          <label id="sm-webgl-show-row" class="hint hidden" style="display:block;margin:6px 0 0"
+                 title="Off (default): the game runs in a headless test browser - never covered, never throttled by Chrome, so taps and timed activities stay fast. On: a visible window you can watch; keep it in front or AltTester slows to ~1 call per second.">
+            <input type="checkbox" id="sm-webgl-show"> show the browser window (slower if it gets covered)
+          </label>
+          <p id="sm-slot-note" class="hint" style="margin:6px 0 0"></p>
+        </div>
         <div class="api-pick" id="sm-api-box">
           <div class="api-title">🌐 Which API should this run use?</div>
           <div id="sm-api" class="api-list"></div>
@@ -288,6 +322,6 @@
   </div>
 
   <script src="{{ url_for('static', filename='status.js') }}?v=34"></script>
-  <script src="{{ url_for('static', filename='app.js') }}?v=34"></script>
+  <script src="{{ url_for('static', filename='app.js') }}?v=36"></script>
 </body>
 </html>
