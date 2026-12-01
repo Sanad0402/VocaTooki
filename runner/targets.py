@@ -277,7 +277,10 @@ def open_test_browser(url, log=print, headless=True):
         # SwiftShader carried a whole lesson. Its slower map load is handled by
         # map_navigation's wait for the level icons.
         args += ["--headless=new", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
-                 "--ignore-gpu-blocklist"]
+                 "--ignore-gpu-blocklist",
+                 # Nobody can see a headless game, but everybody could HEAR it: the
+                 # game's voice came out of an invisible window (2026-12-01).
+                 "--mute-audio"]
     else:
         args += ["--new-window"]
     subprocess.Popen(args + [url], close_fds=True, creationflags=0x00000008 | 0x00000200)
@@ -306,6 +309,19 @@ def close_test_browsers(log=print):
 
 
 # ---------------------------------------------------------------- entry point
+
+def finish(target_info, log=print):
+    """After a run ended (any way): a WebGL run closes its test browser. Left open, the
+    invisible headless game kept talking after the run (2026-12-01), and any left-over
+    tab holds one of AltTester's two app slots. The Editor and the Android app are
+    left as they are. Registered on runner.core.AFTER_RUN_HOOKS by the panel."""
+    if (target_info or {}).get("target") != "webgl":
+        return 0
+    n = close_test_browsers(log=log)
+    if n:
+        log("[Target] WebGL test browser closed (the run is over)")
+    return n
+
 
 def prepare(target, cfg, log=print):
     """Make the target ready and pin cfg (platform, app_id) to the app that connected."""

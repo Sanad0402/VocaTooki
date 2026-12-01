@@ -105,3 +105,33 @@ def test_slot_proxy_reports_an_unreachable_worker():
         assert code == 503 and "unreachable" in payload["error"]
     finally:
         slots.WORKER_PORTS.update(sm_ports)
+
+
+def test_finish_closes_the_browser_only_for_webgl_runs(monkeypatch):
+    calls = []
+    monkeypatch.setattr(targets, "close_test_browsers", lambda log=print: calls.append("closed") or 1)
+    assert targets.finish({"target": "editor"}) == 0
+    assert targets.finish({"target": "android"}) == 0
+    assert targets.finish(None) == 0
+    assert calls == []
+    assert targets.finish({"target": "webgl"}) == 1
+    assert calls == ["closed"]
+
+
+def test_after_run_hooks_get_the_target_and_never_break_the_run():
+    from runner import core
+    seen = []
+    def good(target, log): seen.append(target.get("target"))
+    def bad(target, log): raise RuntimeError("boom")
+    saved = list(core.AFTER_RUN_HOOKS)
+    core.AFTER_RUN_HOOKS[:] = [bad, good]
+    try:
+        m = core.RunManager()
+        m._target = {"target": "webgl", "app_id": "X"}
+        logged = []
+        m._log = lambda line: logged.append(line)
+        m._after_run()                                   # the bad hook must not stop the good one
+    finally:
+        core.AFTER_RUN_HOOKS[:] = saved
+    assert seen == ["webgl"]
+    assert any("boom" in l for l in logged)

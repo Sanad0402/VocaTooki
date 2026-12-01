@@ -156,6 +156,10 @@ class _QueueLogHandler(logging.Handler):
             pass
 
 
+# Callables (target_dict, log) run once when a run ends; see RunManager._after_run.
+AFTER_RUN_HOOKS = []
+
+
 class RunManager:
     def __init__(self):
         self._lock = threading.Lock()
@@ -655,6 +659,7 @@ class RunManager:
             except OSError:
                 pass
             self._record_run_history("suite")
+            self._after_run()
 
     def _drain_case_results(self, path, offset, nodeid_index):
         try:
@@ -1118,6 +1123,17 @@ class RunManager:
             root.removeHandler(handler)
             root.setLevel(prev_level)
             self._record_run_history("lessons")
+            self._after_run()
+
+    # Called once when ANY run ends (done, error, stopped). The panel registers the
+    # target clean-up here (runner/targets.finish: close the WebGL test browser). Kept
+    # as hooks so this module stays free of browser/adb knowledge.
+    def _after_run(self):
+        for hook in list(AFTER_RUN_HOOKS):
+            try:
+                hook(dict(getattr(self, "_target", None) or {}), self._log)
+            except Exception as e:                       # noqa: BLE001 - never fail a finished run
+                self._log(f"[WARN] after-run hook {getattr(hook, '__name__', hook)}: {e}")
 
     def _shot_env(self, cfg, cases):
         """Environment that tells the pytest subprocess which cases may shoot.

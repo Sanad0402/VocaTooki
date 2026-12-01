@@ -45,6 +45,9 @@ _load_env_file(os.path.join(_ROOT, "rally.env"))
 from flask import Flask, request, jsonify, render_template, Response, send_file, abort
 
 from runner.core import manager, REPORTS_DIR
+from runner import core as core_mod_hooks, targets as _targets
+# A WebGL run closes its test browser when it ends (in every process: panel and worker).
+core_mod_hooks.AFTER_RUN_HOOKS.append(_targets.finish)
 from Utilities import utilsdemo
 from runner.modes import mode_list, DEFAULT_MODE
 from runner import games
