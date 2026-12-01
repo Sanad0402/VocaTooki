@@ -84,6 +84,15 @@ def parashoot(altdriver):
         except Exception:
             return -1
 
+    def lost():
+        """The game's own 'you lost' popup (lives gone or time up). Up to 01/12/2026
+        the solver never looked for it and scanned an empty sky under the popup for
+        10+ minutes (vt354003, lesson 3)."""
+        try:
+            return bool(altdriver.find_objects(By.NAME, "FailureFeedbackPopup(Clone)"))
+        except Exception:                            # noqa: BLE001
+            return False
+
     # ---- live geometry (resolution independent) ----
     GUN = P("Gun_1")                       # pivot
     zoneW = P("RightDetector")[0] - P("LeftDetector")[0]
@@ -246,7 +255,11 @@ def parashoot(altdriver):
 
     done, total = progress()
     print("[info] starting parashoot at %d/%d, lives=%d" % (done, total, lives()))
-    stuck = 0
+    # Time, not scan passes: 600 passes was 10-20 minutes on a slow (headless WebGL)
+    # client. Nothing fired for STALL_S means the board is not playable right now;
+    # the runner decides what to do next (retry, or fail with this reason).
+    STALL_S = 60.0
+    last_shot = time.time()
     committed = None
 
     while True:
@@ -254,10 +267,14 @@ def parashoot(altdriver):
         if total and done >= total:
             print("[info] all %d words complete." % total)
             break
-        if stuck > 600:
-            print("[warn] no clean shot for a while — stopping.")
-            break
-        stuck += 1
+        if lost():
+            print("[ERROR] parashoot: the game was lost (FailureFeedbackPopup) at %d/%d, lives=%d"
+                  % (done, total, lives()))
+            return
+        if time.time() - last_shot > STALL_S:
+            print("[warn] parashoot: no clean shot for %.0fs at %d/%d, lives=%d — stopping."
+                  % (time.time() - last_shot, done, total, lives()))
+            return
 
         ms = missing()
         if not ms:
@@ -289,7 +306,7 @@ def parashoot(altdriver):
         if ready:
             tl, tx, ty = min(ready,
                              key=lambda z: abs(desired_tilt(z[1], z[2]) - cur_tilt))
-            stuck = 0
+            last_shot = time.time()
             if try_fire(tl, tx, ty):
                 committed = None
             continue
@@ -302,7 +319,7 @@ def parashoot(altdriver):
             committed = None
             continue
         committed = target
-        stuck = 0
+        last_shot = time.time()
         tl, tx, ty = target
 
         # Closed-loop: one rotation step toward the crate's CURRENT position (it
