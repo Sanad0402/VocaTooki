@@ -328,9 +328,15 @@ def hardest_level(plan):
 
 
 def _play_flows(altdriver, flows):
-    """Play the open level's activity list ``flows`` times. True when every
-    flow ran through; each one that raised is its own FAILED row."""
+    """Play the open level's activity list ``flows`` times. True only when every
+    flow ran through AND every activity row it wrote is PASSED: an activity the
+    runner SKIPPED (no solver, or none detected after the thumb press) or FAILED
+    leaves the level unfinished, so no completion contract is run on it and the
+    report says which activities were missing (01/12/2026: lesson 8 of class 3540
+    showed "LEVEL COMPLETION PASSED" over an unmapped EGGS and a skipped third
+    activity). Each flow that raised is its own FAILED row."""
     ok = True
+    before = len(activity_runner.activity_report)
     for i in range(flows):
         logging.info(f"[solve_level] Executing flow {i + 1}/{flows}")
         try:
@@ -339,6 +345,13 @@ def _play_flows(altdriver, flows):
             logging.warning(f"[solve_level] Flow {i + 1} failed: {e}")
             activity_runner.record_failure(altdriver, f"level flow {i + 1}/{flows}", e)
             ok = False
+    not_passed = [(r.get("activity"), r.get("status")) for r in activity_runner.activity_report[before:]
+                  if r.get("status") != "PASSED"]
+    if not_passed:
+        print(f"[WARN] level RESULT: not finished — {len(not_passed)} activity row(s) not PASSED: "
+              + ", ".join(f"{a} {s}" for a, s in not_passed)
+              + " (its completion check is skipped; see the rows above)")
+        ok = False
     time.sleep(4)
     return ok
 

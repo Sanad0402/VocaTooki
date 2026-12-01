@@ -137,6 +137,28 @@ def test_normal_class_levels_finish_through_the_contract(game):
     assert trace[-1] == ("exam solved",)
 
 
+def test_a_level_with_a_skipped_activity_is_not_finished(game, monkeypatch, capsys):
+    """01/12/2026, class 3540 lesson 8: EGGS had no solver (SKIPPED) and the third
+    activity was never detected (SKIPPED), yet the level got a LEVEL COMPLETION
+    PASSED row. A level whose rows are not all PASSED skips the contract and goes
+    back to the map, saying which rows were missing."""
+    trace, use_map = game
+
+    def flow_with_a_skip(d, *a, **k):
+        trace.append(("activity",))
+        activity_runner.activity_report.append({"activity": "TRANSLATION_WIZ", "status": "PASSED"})
+        activity_runner.activity_report.append({"activity": "EGGS", "status": "SKIPPED",
+                                                "error": "No mapping defined"})
+        activity_runner.activity_report.append({"activity": "UNMAPPED_OR_NOT_DETECTED", "status": "SKIPPED"})
+
+    monkeypatch.setattr(activity_runner, "handle_level_flow", flow_with_a_skip)
+    monkeypatch.setattr(activity_runner, "activity_report", [])
+    result = run(game, "express_hard", "normal", 0)
+    assert ("back to map",) in result and not [e for e in result if e[0] == "level done"]
+    out = capsys.readouterr().out
+    assert "not finished" in out and "EGGS SKIPPED" in out and "UNMAPPED_OR_NOT_DETECTED SKIPPED" in out
+
+
 def test_third_grade_letters_lesson(game):
     """Letters level, then vocabulary (the medium level), then the exam."""
     trace = run(game, "third_grade", "third", 0)
