@@ -44,31 +44,35 @@ def test_wait_for_app_picks_the_platform(desktop_logs):
         targets.wait_for_app("WebGLPlayer", since, timeout=1, log=lambda *_: None)   # 358 is gone
 
 
-def test_list_builds_reads_new_layout_and_legacy_webgl(tmp_path, monkeypatch):
+def test_list_builds_reads_one_folder_per_platform_build(tmp_path, monkeypatch):
+    """Layout since 01/12/2026: <root>\\<Platform>\\<version>_<sha>\\ with the player and
+    build-info.json only. A folder without a player (half-built, or logs only) is skipped."""
     root = tmp_path / "AltTester Builds"
-    new = root / "5.0.0_37057c2fc"
-    new.mkdir(parents=True)
-    (new / "builds.json").write_text(json.dumps({
-        "version": "5.0.0", "commit": "37057c2fc34974da", "builtAt": "2026-11-30T23:00:00",
-        "platforms": [{"platform": "Android", "ok": True, "artifact": str(new / "Android" / "a.apk"),
-                       "output": str(new / "Android"), "summary": "APK 900 MB"},
-                      {"platform": "WebGL", "ok": False, "artifact": "", "output": str(new / "WebGL"), "summary": ""}]}),
-        encoding="utf-8")
-    legacy = tmp_path / "legacy" / "5.0.0" / "20261130-1936_37057c2fc"
-    (legacy / "WebGL").mkdir(parents=True)
-    (legacy / "WebGL" / "index.html").write_text("<html>", encoding="utf-8")
-    (legacy / "build-info.json").write_text(json.dumps({"appVersion": "5.0.0", "commit": "37057c2fc",
-                                                        "builtAt": "2026-11-30T19:13:09"}), encoding="utf-8")
+    web = root / "WebGL" / "5.0.0_a331be3f6"
+    web.mkdir(parents=True)
+    (web / "index.html").write_text("<html>", encoding="utf-8")
+    (web / "build-info.json").write_text(json.dumps({"appVersion": "5.0.0", "commit": "a331be3f6cc36f",
+                                                     "builtAt": "2026-12-01T12:00:58"}), encoding="utf-8")
+    old_web = root / "WebGL" / "5.0.0_37057c2fc"            # build-info but no player: not listed
+    old_web.mkdir(parents=True)
+    (old_web / "build-info.json").write_text(json.dumps({"appVersion": "5.0.0", "builtAt": "2026-11-30T19:00:00"}), encoding="utf-8")
+    apk_dir = root / "Android" / "5.0.0_37057c2fc"
+    apk_dir.mkdir(parents=True)
+    (apk_dir / "VocaTooki-AltTester_5.0.0_192.apk").write_bytes(b"x" * 2048)
+    (apk_dir / "build-info.json").write_text(json.dumps({"appVersion": "5.0.0", "commit": "37057c2fc34974da",
+                                                         "builtAt": "2026-12-01T02:06:56"}), encoding="utf-8")
+    (root / "logs").mkdir()
+    (root / "logs" / "WebGL_5.0.0_a331be3f6.log").write_text("log", encoding="utf-8")
     monkeypatch.setattr(targets, "BUILDS_ROOT", root)
-    monkeypatch.setattr(targets, "LEGACY_WEBGL_ROOT", tmp_path / "legacy")
 
     builds = targets.list_builds()
-    assert [b["id"] for b in builds] == ["5.0.0_37057c2fc", "webgl-20261130-1936_37057c2fc"]   # newest first
-    assert targets.build_for("android")["output"] == str(new / "Android")
-    # The new build's WebGL failed -> the legacy WebGL build is the one to serve.
-    assert targets.build_for("webgl")["output"] == str(legacy)
+    assert [b["id"] for b in builds] == ["webgl/5.0.0_a331be3f6", "android/5.0.0_37057c2fc"]   # newest first
+    assert builds[0]["commit"] == "a331be3f6" and builds[0]["platforms"]["WebGL"]["artifact"] == str(web)
+    assert targets.build_for("webgl")["output"] == str(web)
+    assert targets.build_for("android")["artifact"].endswith("VocaTooki-AltTester_5.0.0_192.apk")
+    assert targets.build_for("android", "android/5.0.0_37057c2fc")["output"] == str(apk_dir)
     with pytest.raises(targets.TargetError):
-        targets.build_for("webgl", "5.0.0_37057c2fc")
+        targets.build_for("webgl", "android/5.0.0_37057c2fc")        # an Android folder has no WebGL player
 
 
 def test_prepare_leaves_the_editor_target_alone():

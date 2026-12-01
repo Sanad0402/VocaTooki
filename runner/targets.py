@@ -25,7 +25,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 BUILDS_ROOT = Path(os.environ.get("ALTTESTER_BUILDS") or r"C:\Work\AltTester Builds")
-LEGACY_WEBGL_ROOT = Path(r"C:\Work\builds\alttester\webgl")      # today's builds, before the new layout
 DESKTOP_LOGS = Path.home() / ".alttester" / "DesktopLogs"
 WEB_PORT = 8090
 CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
@@ -53,73 +52,39 @@ class TargetError(RuntimeError):
 # ---------------------------------------------------------------- builds
 
 def list_builds():
-    """Newest first: [{id, path, version, commit, builtAt, platforms: {WebGL: {...}, Android: {...}}}]."""
+    r"""Newest first: [{id, path, version, commit, builtAt, platforms: {<Platform>: {...}}}].
+
+    Layout (since 01/12/2026): <root>\<Platform>\<version>_<sha>\ holds ONLY the player
+    (WebGL: index.html + Build\ + StreamingAssets\; Android: the .apk) and its
+    build-info.json; logs live in <root>\logs\. One entry per platform build, its id is
+    "<platform>/<folder>", so the Run dialog's picker and build_for() stay as they were.
+    """
     builds = []
-    if BUILDS_ROOT.exists():
-        for folder in BUILDS_ROOT.iterdir():
-            if not folder.is_dir():
+    for name in ("WebGL", "Android"):
+        base = BUILDS_ROOT / name
+        if not base.is_dir():
+            continue
+        for folder in base.iterdir():
+            info = folder / "build-info.json"
+            if not (folder.is_dir() and info.exists()):
                 continue
-            platforms, version, commit, built_at = {}, "", "", ""
-            meta = folder / "builds.json"
-            if meta.exists():
-                try:
-                    data = json.loads(meta.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    data = {}
-                version, commit, built_at = data.get("version", ""), data.get("commit", ""), data.get("builtAt", "")
-                for p in data.get("platforms") or []:
-                    platforms[p.get("platform")] = {"ok": bool(p.get("ok")), "artifact": p.get("artifact") or "",
-                                                    "output": p.get("output") or "", "summary": p.get("summary") or ""}
-            # A platform that finished before the script wrote builds.json (sequential runs
-            # publish Android long before WebGL ends): its Editor method left build-info.json
-            # next to the player, so it is usable right away.
-            for name in ("Android", "WebGL"):
-                sub = folder / name
-                info = sub / "build-info.json"
-                # A platform the script marked ok (or did not list) needs no fallback; one it
-                # marked FAILED is re-checked - the player may exist all the same (the script
-                # once read an empty exit code from a successful Unity, 2026-12-01).
-                if (name in platforms and platforms[name]["ok"]) or not info.exists():
+            try:
+                data = json.loads(info.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            if name == "Android":
+                apk = next(iter(sorted(folder.glob("*.apk"))), None)
+                if apk is None:
                     continue
-                try:
-                    data = json.loads(info.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
+                artifact, summary = str(apk), f"APK {apk.stat().st_size // (1024 * 1024)} MB"
+            else:
+                if not (folder / "index.html").exists():
                     continue
-                if name == "Android":
-                    apk = next(iter(sorted(sub.glob("*.apk"))), None)
-                    if apk is None:
-                        continue
-                    artifact, summary = str(apk), f"APK {apk.stat().st_size // (1024 * 1024)} MB"
-                else:
-                    if not (sub / "WebGL" / "index.html").exists():
-                        continue
-                    artifact, summary = str(sub / "WebGL"), "player"
-                platforms[name] = {"ok": True, "artifact": artifact, "output": str(sub), "summary": summary}
-                version = version or data.get("appVersion", "")
-                commit = commit or data.get("commit", "")
-                built_at = max(built_at, data.get("builtAt", ""))
-            if not platforms:
-                continue
-            builds.append({"id": folder.name, "path": str(folder), "version": version,
-                           "commit": (commit or "")[:9], "builtAt": built_at, "platforms": platforms})
-    # Today's WebGL builds (old layout) so the picker is never empty.
-    if LEGACY_WEBGL_ROOT.exists():
-        for ver in LEGACY_WEBGL_ROOT.iterdir():
-            if not ver.is_dir():
-                continue
-            for folder in ver.iterdir():
-                info = folder / "build-info.json"
-                player = folder / "WebGL" / "index.html"
-                if not (info.exists() and player.exists()):
-                    continue
-                try:
-                    data = json.loads(info.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    data = {}
-                builds.append({"id": f"webgl-{folder.name}", "path": str(folder), "version": data.get("appVersion", ver.name),
-                               "commit": (data.get("commit") or "")[:9], "builtAt": data.get("builtAt", ""),
-                               "platforms": {"WebGL": {"ok": True, "artifact": str(player.parent),
-                                                       "output": str(folder), "summary": "legacy layout"}}})
+                artifact, summary = str(folder), "player"
+            builds.append({"id": f"{name.lower()}/{folder.name}", "path": str(folder),
+                           "version": data.get("appVersion", ""), "commit": (data.get("commit") or "")[:9],
+                           "builtAt": data.get("builtAt", ""),
+                           "platforms": {name: {"ok": True, "artifact": artifact, "output": str(folder), "summary": summary}}})
     builds.sort(key=lambda b: b.get("builtAt") or "", reverse=True)
     return builds
 

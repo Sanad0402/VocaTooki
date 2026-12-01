@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     AltTester-instrumented Voca Tooki builds (Android APK + WebGL) from a clean commit,
-    in parallel, under C:\Work\AltTester Builds\<version>_<sha>\<Platform>\.
+    under C:\Work\AltTester Builds\<Platform>\<version>_<sha>\ (one folder per platform build).
 
 .DESCRIPTION
     Each platform builds in its OWN dedicated worktree (Unity cannot open one project
@@ -20,13 +20,12 @@
                       bundle inside the APK, nothing from S3)
       4. Verify the output; reset the worktree (Library kept, so later builds are fast).
 
-    Output layout (old builds are never overwritten):
-      C:\Work\AltTester Builds\<version>_<sha>\
-          WebGL\WebGL\index.html ...   WebGL\build-info.json   WebGL\build.log
-          Android\VocaTooki-AltTester_<ver>_<code>.apk   Android\build-info.json   Android\build.log
-          builds.json                  (one line per platform: ok/failed, time, output)
-      C:\Work\AltTester Builds\latest.txt            -> newest build folder
-      C:\Work\AltTester Builds\latest_<platform>.txt -> newest OK build of that platform
+    Output layout (since 01/12/2026: only the player and its build-info.json per folder):
+      C:\Work\AltTester Builds\WebGL\<version>_<sha>\     index.html, Build\, StreamingAssets\, build-info.json
+      C:\Work\AltTester Builds\Android\<version>_<sha>\   VocaTooki-AltTester_<ver>_<code>.apk, build-info.json
+      C:\Work\AltTester Builds\logs\                      <Platform>_<version>_<sha>.log (Unity), console_*.log
+      C:\Work\AltTester Builds\latest_<platform>.txt      -> newest OK build folder of that platform
+    A rebuild of the same commit replaces its folder (time suffix only if the old one is in use).
 
     iOS: not built (no Mac - a Windows Unity can only export an Xcode project).
 
@@ -237,8 +236,23 @@ function Install-AndroidLauncherTemplate([string]$Worktree, [string]$UnityExe) {
     Write-Host 'Android launcher Gradle template: release lint off (the packed-Addressables AAR breaks lint)'
 }
 
+function Complete-Output([string]$Name, [string]$Dir) {
+    # Only the player stays in the build folder (asked 01/12/2026). VocaBuild writes
+    # the WebGL player into a WebGL\ subfolder: lift it up. Unity's Burst debug folder
+    # and the Addressables state file are build debris.
+    if ($Name -eq 'WebGL') {
+        $inner = Join-Path $Dir 'WebGL'
+        if ((Test-Path (Join-Path $inner 'index.html')) -and -not (Test-Path (Join-Path $Dir 'index.html'))) {
+            Get-ChildItem $inner -Force | Move-Item -Destination $Dir -Force
+            Remove-Item $inner -Recurse -Force
+        }
+    }
+    Get-ChildItem $Dir -Directory -Filter '*_BurstDebugInformation_DoNotShip' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+    Remove-Item (Join-Path $Dir 'addressables_content_state.bin') -Force -ErrorAction SilentlyContinue
+}
+
 function Test-WebGLOutput([string]$Dir) {
-    $player = Join-Path $Dir 'WebGL'
+    $player = if (Test-Path (Join-Path $Dir 'index.html')) { $Dir } else { Join-Path $Dir 'WebGL' }
     $problems = @()
     if (-not (Test-Path (Join-Path $player 'index.html'))) { $problems += 'WebGL\index.html missing' }
     $aa = Join-Path $player 'StreamingAssets\aa'
@@ -281,19 +295,27 @@ foreach ($key in $Platforms) {
 $shas = @($plan | ForEach-Object { $_.Sha } | Select-Object -Unique)
 if ($shas.Count -ne 1) { throw "The worktrees are on different commits ($($shas -join ', ')); sync them (drop -NoSync)." }
 $sha = [string]$shas[0]; $appVersion = $plan[0].AppVersion
-$buildDir = Join-Path $OutputRoot "$($appVersion)_$($sha.Substring(0, 9))"
-if (Test-Path $buildDir) { $buildDir = "$buildDir`_$(Get-Date -Format 'yyyyMMdd-HHmm')" }   # never overwrite
-New-Item -ItemType Directory -Force $buildDir | Out-Null
+$buildName = "$($appVersion)_$($sha.Substring(0, 9))"
+$logDir = Join-Path $OutputRoot 'logs'
+New-Item -ItemType Directory -Force $logDir | Out-Null
 
 # ------------------------------------------------------------------ build (parallel jobs)
-Step "Building $($Platforms -join ' + ') : $appVersion ($($sha.Substring(0, 9))) + AltTester SDK $($plan[0].Sdk) -> $buildDir"
+Step "Building $($Platforms -join ' + ') : $appVersion ($($sha.Substring(0, 9))) + AltTester SDK $($plan[0].Sdk) -> $OutputRoot\<Platform>\$buildName"
 $jobs = @()
 foreach ($item in $plan) {
     $p = $item.Spec
-    $outDir = Join-Path $buildDir $p.Name
+    # One folder per platform, named after the build: <root>\<Platform>\<version>_<sha>
+    # (asked 01/12/2026). A rebuild of the same commit replaces it; if the old one is
+    # in use (served to a run), the new one gets a time suffix instead.
+    $outDir = Join-Path (Join-Path $OutputRoot $p.Name) $buildName
+    if (Test-Path $outDir) {
+        try { Remove-Item $outDir -Recurse -Force -ErrorAction Stop; Write-Host "[$($p.Name)] replacing the earlier build of $buildName" }
+        catch { $outDir = "$outDir`_$(Get-Date -Format 'yyyyMMdd-HHmm')"; Write-Host "[$($p.Name)] the earlier build is in use; building to $outDir" }
+    }
     New-Item -ItemType Directory -Force $outDir | Out-Null
-    Invoke-Git $p.Worktree submodule status --recursive | Set-Content (Join-Path $outDir 'submodules.txt')
-    $log = Join-Path $outDir 'build.log'
+    Write-Host "[$($p.Name)] submodules:"
+    Invoke-Git $p.Worktree submodule status --recursive | ForEach-Object { Write-Host "    $_" }
+    $log = Join-Path $logDir "$($p.Name)_$(Split-Path $outDir -Leaf).log"
     $unityArgs = @('-batchmode', '-accept-apiupdate', '-projectPath', "`"$($p.Worktree)`"", '-buildTarget', $p.Target,
                    '-executeMethod', $p.Method, '-platform', $p.Target, '-appVersion', $appVersion,
                    '-outputDir', "`"$outDir`"", '-commit', $sha, '-logFile', "`"$log`"")
@@ -318,6 +340,7 @@ foreach ($item in $plan) {
         # Publish this platform now, not after the next one: the panel's build picker and
         # latest_<platform>.txt should not wait for WebGL while Android is already usable.
         if ($proc.ExitCode -eq 0) {
+            Complete-Output $p.Name $outDir
             $early = if ($p.Name -eq 'WebGL') { Test-WebGLOutput $outDir } else { Test-AndroidOutput $outDir }
             if (-not $early.Problems.Count) {
                 Set-Content (Join-Path $OutputRoot "latest_$($p.Name.ToLower()).txt") $outDir
@@ -347,6 +370,7 @@ foreach ($j in $jobs) {
     $ok = ($r.ExitCode -eq 0)
     $check = @{ Problems = @(); Summary = ''; Artifact = '' }
     if ($ok) {
+        Complete-Output $p.Name $j.OutDir
         $check = if ($p.Name -eq 'WebGL') { Test-WebGLOutput $j.OutDir } else { Test-AndroidOutput $j.OutDir }
         if ($check.Problems.Count) { $ok = $false }
     } else {
@@ -364,11 +388,8 @@ foreach ($j in $jobs) {
         Write-Host ("[{0}] FAILED (exit {1}) after {2:hh\:mm\:ss}: {3}  Log: {4}" -f $p.Name, $r.ExitCode, $elapsed, ($check.Problems -join '; '), $j.Log) -ForegroundColor Red
     }
 }
-@{ version = $appVersion; commit = $sha; builtAt = (Get-Date -Format 's'); platforms = $results } |
-    ConvertTo-Json -Depth 4 | Set-Content (Join-Path $buildDir 'builds.json')
-Set-Content (Join-Path $OutputRoot 'latest.txt') $buildDir
-
 $failed = @($results | Where-Object { -not $_.ok })
-Write-Host "`nBuild folder: $buildDir"
+Write-Host ''
+foreach ($r in $results) { if ($r.ok) { Write-Host "Build folder: $($r.output)" } }
 if ($failed.Count) { throw "$($failed.Count) platform build(s) failed: $(($failed | ForEach-Object { $_.platform }) -join ', ')" }
 Write-Host 'All requested platforms built.' -ForegroundColor Green

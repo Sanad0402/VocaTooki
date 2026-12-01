@@ -117,9 +117,9 @@ class BuildManager:
         else:
             commit, label = "origin/master", "origin/master (fetched fresh)"
         cmd = build_command(platforms, commit, clean)
-        BUILDS_ROOT.mkdir(parents=True, exist_ok=True)
+        (BUILDS_ROOT / "logs").mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        log = BUILDS_ROOT / f"build_console_{stamp}_panel.log"
+        log = BUILDS_ROOT / "logs" / f"console_{stamp}_panel.log"
         handle = open(log, "wb")
         try:
             proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=handle, stderr=subprocess.STDOUT,

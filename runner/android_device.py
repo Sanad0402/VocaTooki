@@ -87,8 +87,12 @@ def connect_bluestacks(timeout=90):
     raise AndroidError(f"BlueStacks did not come up on {BLUESTACKS_ADB} within {timeout}s")
 
 
-def latest_apk(root=Path(r"C:\Work\AltTester Builds")):
-    """(apk path, build-info dict) of the newest OK Android build, or (None, {})."""
+def latest_apk(root=None):
+    """(apk path, build-info dict) of the newest OK Android build, or (None, {}).
+
+    Layout since 01/12/2026: <root>\\Android\\<version>_<sha>\\*.apk; latest_android.txt
+    names that folder. Same root as runner.targets (ALTTESTER_BUILDS overrides it)."""
+    root = Path(root or os.environ.get("ALTTESTER_BUILDS") or r"C:\Work\AltTester Builds")
     pointer = root / "latest_android.txt"
     out_dir = Path(pointer.read_text(encoding="utf-8").strip()) if pointer.exists() else None
     if out_dir is None or not out_dir.exists():
