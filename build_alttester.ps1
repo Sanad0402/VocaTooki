@@ -102,12 +102,31 @@ function Invoke-Git {
 }
 function Step([string]$text) { Write-Host "`n== $text" -ForegroundColor Cyan }
 
+# A build stopped mid-sync (panel Stop, killed script) leaves index.lock behind and the
+# next sync dies with "Another git process seems to be running" (2026-12-01 11:35). A lock
+# older than two minutes with no git.exe alive is debris, not a running git: remove it.
+function Clear-StaleGitLock([string]$Repo) {
+    $ErrorActionPreference = 'Continue'
+    $gitDir = (& git.exe -C $Repo rev-parse --git-dir 2>$null)
+    $ErrorActionPreference = 'Stop'
+    if (-not $gitDir) { return }
+    if (-not [IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $Repo $gitDir }
+    $lock = Join-Path $gitDir 'index.lock'
+    if (-not (Test-Path $lock)) { return }
+    $age = (Get-Date) - (Get-Item $lock).LastWriteTime
+    if ($age.TotalMinutes -lt 2) { return }
+    if (Get-Process git, git-lfs -ErrorAction SilentlyContinue) { return }
+    Write-Host "  removing stale $lock (from $((Get-Item $lock).LastWriteTime), no git running)" -ForegroundColor Yellow
+    Remove-Item $lock -Force
+}
+
 function Reset-Worktree([string]$Worktree) {
+    Clear-StaleGitLock $Worktree
     Invoke-Git $Worktree reset --hard --quiet
     Invoke-Git $Worktree clean -fd --quiet
     foreach ($sub in $submodules.Keys) {
         $p = Join-Path $Worktree $sub
-        if (Test-Path (Join-Path $p '.git')) { Invoke-Git $p reset --hard --quiet; Invoke-Git $p clean -fd --quiet }
+        if (Test-Path (Join-Path $p '.git')) { Clear-StaleGitLock $p; Invoke-Git $p reset --hard --quiet; Invoke-Git $p clean -fd --quiet }
     }
 }
 
