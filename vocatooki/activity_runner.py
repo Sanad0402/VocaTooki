@@ -153,7 +153,7 @@ def wait_for_activity_board(altdriver, scene="", timeout=ACTIVITY_LOAD_TIMEOUT):
     The activity's own distinctive objects are the honest signal. An activity
     with no entry in ACTIVITY_UI_MARKERS falls back to the scene settling.
     """
-    markers = ACTIVITY_UI_MARKERS.get(scene or "")
+    markers = activity_markers(scene)
     if markers and ui_actions.wait_for_any(altdriver, markers, timeout=timeout):
         return True
     return scenes.wait_for_scene_ready(altdriver, label=scene or "activity")
@@ -357,6 +357,11 @@ def wait_for_activity_result(altdriver, timeout=25, poll=1.0):
 # (user, 2026-11-22).
 MULTI_ENTRY_ACTIVITIES = {"LETTERS_SEARCH": 3, "LETTERS_BUBBLES": 3, "LETTERS_SORTING": 3}
 
+# Where the thumb that opened the activity being played sits (its x on the list).
+# Set by run_activity; a solver that restarts a stuck board (TETRIS) re-opens the
+# activity by this position when the thumb titles are localised and no title matches.
+CURRENT_THUMB_X = None
+
 
 def _thumb_at(altdriver, x):
     """The activity thumb nearest ``x`` on the list. Thumb titles are localised
@@ -443,6 +448,19 @@ def _play_more_entries(altdriver, scene, solver, play, thumb_x, total):
           f"result screen (one evidence frame per entry)")
 
 
+def _reopen_if_left(altdriver, scene, thumb_x, attempt):
+    """Before another attempt: if the game is on the activity list (the solver left
+    the activity), open it again by the thumb's POSITION (titles are localised).
+    Raises when it cannot, so the next attempt is not spent solving nothing."""
+    if not _on_activity_list(altdriver):
+        return
+    if thumb_x is None or not _open_activity_again(altdriver, scene, thumb_x):
+        raise AssertionError(f"{scene}: left on the activity list after attempt {attempt}/3 "
+                             f"and it could not be opened again")
+    clear_activity_intro(altdriver, scene)
+    logging.info(f"[Activity] {scene} opened again for attempt {attempt + 1}/3")
+
+
 def run_activity(altdriver, activity):
     import time
     from datetime import datetime
@@ -451,6 +469,8 @@ def run_activity(altdriver, activity):
         thumb_x = activity.x                         # to open the same activity again
     except Exception:                                # noqa: BLE001
         thumb_x = None
+    global CURRENT_THUMB_X
+    CURRENT_THUMB_X = thumb_x
     # --- capture previous scene before clicking ---
     try:
         prev_scene = ui_actions.call_method(altdriver, "AltTesterUtils", "GetCurrentActivity")
@@ -570,10 +590,17 @@ def run_activity(altdriver, activity):
                 print(f"[WARN] {scene} failed on attempt {attempt}/3: {solver_error}")
                 if attempt == 3:
                     raise
+                _reopen_if_left(altdriver, scene, thumb_x, attempt)
                 time.sleep(2)
                 continue
 
             finished, note = activity_finished(altdriver)
+            if finished is None and _on_activity_list(altdriver):
+                # The solver came back ON THE ACTIVITY LIST: it left the game (TETRIS
+                # with a stuck board it could not re-enter, 01/12/2026) and nothing
+                # was finished. "No counter to judge by" must never read as a pass
+                # when the activity is not even open any more.
+                finished, note = False, "the solver left the activity and came back on the activity list"
             if finished is not False:            # True, or no counter to judge by
                 if attempt > 1:
                     print(f"[INFO] {scene} solved on attempt {attempt}/3")
@@ -585,6 +612,7 @@ def run_activity(altdriver, activity):
             if attempt == 3:
                 raise AssertionError(f"{scene} was not played to the end: {note}")
             retry_lost_activity(altdriver)
+            _reopen_if_left(altdriver, scene, thumb_x, attempt)
             time.sleep(2)
 
 
@@ -839,6 +867,24 @@ ACTIVITY_UI_MARKERS = {
 }
 
 
+def activity_markers(scene):
+    """The scene's markers from ACTIVITY_UI_MARKERS, each prefab name followed by
+    its Kideo Land twin, or () when the scene has none.
+
+    Kideo Land ships the same activity prefabs with a `KL_` prefix
+    (`ContextTranslationWizQuiz(Clone)` is `KL_ContextTranslationWizQuiz(Clone)`).
+    Without the twin, a KL board never matches and the board wait sits out its
+    whole timeout before falling back. Only `(Clone)` names are prefabs; the
+    rest are scene objects and are left alone.
+    """
+    out = []
+    for name in ACTIVITY_UI_MARKERS.get(scene or "", ()):
+        out.append(name)
+        if name.endswith("(Clone)") and not name.startswith("KL_"):
+            out.append("KL_" + name)
+    return tuple(out)
+
+
 # The progress counter ("3/6") is up in nearly every activity, so it stands in
 # for the scenes above that have nothing distinctive of their own.
 ACTIVITY_GENERIC_MARKERS = ("ProgressText",)
@@ -856,9 +902,8 @@ def validate_activity_ui(altdriver, scene, timeout=8):
     caller must not fail a run on that, since it would be reporting our own
     ignorance as a defect.
     """
-    markers = ACTIVITY_UI_MARKERS.get(scene)
-    known = markers is not None
-    markers = markers or ACTIVITY_GENERIC_MARKERS
+    known = scene in ACTIVITY_UI_MARKERS
+    markers = activity_markers(scene) or ACTIVITY_GENERIC_MARKERS
 
     found, deadline = set(), time.time() + timeout
     while True:
@@ -869,7 +914,10 @@ def validate_activity_ui(altdriver, scene, timeout=8):
             break
         time.sleep(0.5)
 
-    missing = [m for m in markers if m not in found]
+    # A prefab counts as found under either game's name; never report the twin
+    # of one that was found as "missing".
+    present = found | {"KL_" + m for m in found} | {m[3:] for m in found if m.startswith("KL_")}
+    missing = [m for m in markers if m not in present]
     if not found:
         return False, known, f"none of {list(markers)} are on screen"
     return True, known, (f"found {sorted(found)}"
