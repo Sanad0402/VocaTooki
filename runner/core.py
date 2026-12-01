@@ -1063,6 +1063,10 @@ class RunManager:
                     self._sleep(1)
                 if self._stopped() or lost:
                     break
+                # Every lesson of this user played: the bar reaches this user's
+                # share (100% for the last user). Before, the last progress event
+                # was the START of the last lesson, so a finished run sat at 0/1.
+                self._set_progress(ui, len(users), username, None, lessons, len(lessons))
 
             self._shoot("end")
             fails = sum(1 for e in utilsdemo.activity_report if e.get("status") == "FAILED")

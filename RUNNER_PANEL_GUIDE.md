@@ -177,6 +177,19 @@ The Run dialog asks **Run on** before every real run:
 
 Command line equivalents: `.venv\Scripts\python Scripts\serve_webgl.py --test-browser` (serve + visible test browser), `Scripts\webgl_smoke.py` (taps-only smoke on a WebGL app), `build_alttester.ps1 -Platforms android,webgl [-KeepAddressablesCache]`.
 
+### 8.1 The **Builds** tab (since 01/12/2026)
+
+Next to *Results · Last runs · Release status*. It builds the AltTester players without leaving the panel:
+
+| Field | Meaning |
+|---|---|
+| **Source** | *Repo as it is now* = the dev checkout's current commit (`C:\Work\voca_tooki` HEAD, after your pull and rebase). Uncommitted files are **not** built; the tab counts them and says "ahead/behind origin/master". *origin/master* = fetched fresh from Bitbucket when the build starts. |
+| **Platforms** | WebGL and/or Android (iOS needs a Mac). Both tick = Android first, then WebGL. |
+| **rebuild every Addressables bundle** | Off: the Addressables build cache is reused (fast, correct for code changes). On: every bundle is rebuilt (after content changes). |
+| **⚒ Build / ■ Stop build** | One build at a time. Stop kills the script and any Unity on a *build* worktree (never the Editor on the dev checkout). |
+
+The console log streams into the tab and is also written to `C:\Work\AltTester Builds\build_console_<stamp>_panel.log`. The tab's dot shows a build in progress from any other tab. *Builds on disk* lists what the Run dialog's build picker will offer (★ = newest). Same engine outside the panel: `build_alttester.bat webgl|android|all [clean]` and the Desktop shortcuts *Build AltTester - WebGL / Android / All* (those always build `origin/master`).
+
 ## The app itself
 
 [APP_MAP.md](APP_MAP.md) documents what the automation sees inside the game —

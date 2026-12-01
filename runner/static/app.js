@@ -119,6 +119,13 @@ async function init() {
   $("tab-results").addEventListener("click", () => showPane("results"));
   $("tab-runs").addEventListener("click", () => showPane("runs"));
   $("tab-status").addEventListener("click", () => showPane("status"));
+  $("tab-builds").addEventListener("click", () => showPane("builds"));
+  $("bp-start").addEventListener("click", startBuild);
+  $("bp-stop").addEventListener("click", stopBuild);
+  // A build started earlier (or from another tab) shows its dot on the tab right away.
+  fetch("/api/build/status").then((r) => r.json()).then((st) => {
+    const flag = $("builds-flag"); if (st.running) { flag.textContent = "●"; flag.className = "flag l-warn"; }
+  }).catch(() => {});
   $("rs-save").addEventListener("click", saveReleaseConfig);
 
   // Live-log level filters + follow toggle
@@ -183,7 +190,7 @@ async function init() {
 
   const snap = await (await fetch(slotApi("status"))).json();
   applyState(snap.state);
-  if (snap.state === "running") { openStream(); startStatusPolling(); }
+  attachSlotStream(snap);
   renderFromSnapshot(snap);
   if (snap.report_html || snap.report_txt) showReports();
   loadRuns();
@@ -285,10 +292,127 @@ function showPane(which) {
   $("pane-results").classList.toggle("hidden", which !== "results");
   $("pane-runs").classList.toggle("hidden", which !== "runs");
   $("pane-status").classList.toggle("hidden", which !== "status");
+  $("pane-builds").classList.toggle("hidden", which !== "builds");
   $("tab-results").classList.toggle("on", which === "results");
   $("tab-runs").classList.toggle("on", which === "runs");
   $("tab-status").classList.toggle("on", which === "status");
+  $("tab-builds").classList.toggle("on", which === "builds");
   if (which === "status") loadReleaseStatus();
+  if (which === "builds") openBuildsPane(); else closeBuildsPane();
+}
+
+// ---------------------------------------------------------------- builds tab
+// Build the AltTester players from the panel. The work is build_alttester.ps1,
+// started by runner/builds.py with its console in a file the pane tails.
+let BP_TIMER = null, BP_LOG_CURSOR = 0, BP_LOG_FILE = "", BP_SOURCE = localStorage.getItem("vt.buildSource") || "head";
+
+async function openBuildsPane() {
+  await renderBuildSource();
+  await refreshBuildPane();
+  if (!BP_TIMER) BP_TIMER = setInterval(refreshBuildPane, 2000);
+}
+function closeBuildsPane() { if (BP_TIMER) { clearInterval(BP_TIMER); BP_TIMER = null; } }
+
+async function renderBuildSource() {
+  const box = $("bp-source");
+  let s = {};
+  try { s = await (await fetch("/api/build/source")).json(); } catch (e) { s = { ok: false, error: String(e) }; }
+  if (!s.ok) { box.innerHTML = `<span class="l-error">${escapeHtml(s.error || "repo not readable")}</span>`; return; }
+  const dirty = s.dirty ? `<span class="l-warn">· ${s.dirty} uncommitted file(s) — not built, commit first</span>` : "· clean";
+  const sync = (s.ahead || s.behind)
+    ? `<span class="l-warn">· ${s.ahead ? s.ahead + " ahead" : ""}${s.ahead && s.behind ? ", " : ""}${s.behind ? s.behind + " behind" : ""} origin/master</span>`
+    : "";
+  const opts = [
+    { key: "head", title: `Repo as it is now · ${escapeHtml(s.branch)} ${escapeHtml((s.head || "").slice(0, 9))}`,
+      hint: `${escapeHtml(s.head_subject || "")} ${dirty} ${sync}` },
+    { key: "master", title: `origin/master · ${escapeHtml((s.origin_master || "").slice(0, 9))}`,
+      hint: `${escapeHtml(s.origin_subject || "")} · fetched fresh from Bitbucket when the build starts` },
+  ];
+  box.innerHTML = opts.map((o) => `<label class="api-opt">
+      <input type="radio" name="bp-source" value="${o.key}" ${o.key === BP_SOURCE ? "checked" : ""}>
+      <span><b>${o.title}</b><br><span class="hint" style="margin:0">${o.hint}</span></span></label>`).join("");
+  box.querySelectorAll('input[name="bp-source"]').forEach((r) => r.addEventListener("change", () => {
+    BP_SOURCE = r.value; localStorage.setItem("vt.buildSource", BP_SOURCE);
+  }));
+}
+
+function fmtElapsed(sec) { const m = Math.floor(sec / 60), s = sec % 60; return m ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`; }
+
+async function refreshBuildPane() {
+  let st = { running: false, current: null };
+  try { st = await (await fetch("/api/build/status")).json(); } catch (e) {}
+  const cur = st.current;
+  $("bp-start").disabled = st.running;
+  $("bp-stop").disabled = !st.running;
+  const flag = $("builds-flag");
+  flag.textContent = st.running ? "●" : "";
+  flag.className = "flag " + (st.running ? "l-warn" : "");
+  const state = $("bp-state");
+  if (!cur) state.textContent = "No build started from the panel yet.";
+  else if (st.running) state.innerHTML = `<span class="l-warn">Building ${escapeHtml(cur.platforms.join(" + "))} from ${escapeHtml(cur.source_label)} · ${fmtElapsed(cur.elapsed)}</span>`;
+  else if (cur.stopped) state.innerHTML = `<span class="l-warn">Stopped after ${fmtElapsed(cur.elapsed)} (${escapeHtml(cur.platforms.join(" + "))}, ${escapeHtml(cur.source_label)})</span>`;
+  else if (cur.ok) state.innerHTML = `<span class="l-ok">BUILD OK · ${escapeHtml(cur.platforms.join(" + "))} from ${escapeHtml(cur.source_label)} in ${fmtElapsed(cur.elapsed)}</span>`;
+  else state.innerHTML = `<span class="l-error">BUILD FAILED (exit ${cur.exit_code}) · ${escapeHtml(cur.platforms.join(" + "))} from ${escapeHtml(cur.source_label)} — read the log</span>`;
+
+  if (cur) {
+    if (cur.log !== BP_LOG_FILE) { BP_LOG_FILE = cur.log; BP_LOG_CURSOR = 0; $("bp-log").textContent = ""; }
+    try {
+      const chunk = await (await fetch(`/api/build/log?from=${BP_LOG_CURSOR}`)).json();
+      if (chunk.text) {
+        const log = $("bp-log");
+        const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+        log.textContent += chunk.text;
+        BP_LOG_CURSOR = chunk.next;
+        if (atBottom) log.scrollTop = log.scrollHeight;
+      }
+    } catch (e) {}
+  }
+  if (!st.running || !$("bp-list").dataset.loaded) await renderBuildList();
+}
+
+async function renderBuildList() {
+  let builds = [];
+  try { builds = (await (await fetch("/api/builds")).json()).builds || []; } catch (e) {}
+  const el = $("bp-list");
+  el.dataset.loaded = "1";
+  if (!builds.length) { el.innerHTML = '<span class="muted" style="padding:12px;display:block">No AltTester build on disk yet.</span>'; return; }
+  const rows = builds.map((b, i) => {
+    const plats = Object.entries(b.platforms || {}).map(([name, p]) =>
+      `<span class="${p.ok ? "l-ok" : "l-error"}" title="${escapeAttr(p.artifact || "")}">${escapeHtml(name)}${p.summary ? " · " + escapeHtml(p.summary) : ""}</span>`).join("<br>");
+    return `<tr><td>${i === 0 ? '<b title="newest">★</b> ' : ""}${escapeHtml(b.version || "")} <span class="muted">${escapeHtml(b.commit || "")}</span></td>
+      <td>${escapeHtml(fmtBuiltAt(b.builtAt))}</td><td>${plats}</td>
+      <td class="muted" style="overflow-wrap:anywhere">${escapeHtml(b.path || "")}</td></tr>`;
+  }).join("");
+  el.innerHTML = `<table><thead><tr><th>Version · commit</th><th>Built</th><th>Players</th><th>Folder</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function fmtBuiltAt(iso) {              // 2026-12-01T02:06:56 -> 01/12/2026 02:06
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(iso || "");
+  return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : (iso || "");
+}
+
+async function startBuild() {
+  const platforms = [];
+  if ($("bp-webgl").checked) platforms.push("webgl");
+  if ($("bp-android").checked) platforms.push("android");
+  if (!platforms.length) { $("bp-state").innerHTML = '<span class="l-error">Pick WebGL and/or Android first.</span>'; return; }
+  const clean = $("bp-clean").checked;
+  const src = BP_SOURCE === "master" ? "origin/master" : "the repo's current commit";
+  if (!confirm(`Build ${platforms.join(" + ")} from ${src}${clean ? ", every Addressables bundle rebuilt" : ""}?\n\nAbout an hour per platform. The panel keeps running; runs are slower meanwhile.`)) return;
+  $("bp-start").disabled = true;
+  try {
+    const res = await fetch("/api/build/start", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platforms, source: BP_SOURCE, clean }) });
+    const data = await res.json();
+    if (!res.ok) { $("bp-state").innerHTML = `<span class="l-error">${escapeHtml(data.error || "could not start")}</span>`; $("bp-start").disabled = false; return; }
+  } catch (e) { $("bp-state").innerHTML = `<span class="l-error">${escapeHtml(String(e))}</span>`; $("bp-start").disabled = false; return; }
+  await refreshBuildPane();
+}
+
+async function stopBuild() {
+  if (!confirm("Stop the build? Unity is killed and the half-built output is left on disk (the next build resets the worktree).")) return;
+  try { await fetch("/api/build/stop", { method: "POST" }); } catch (e) {}
+  await refreshBuildPane();
 }
 
 // ---------------------------------------------------------------- release status
@@ -1225,7 +1349,16 @@ async function selectSlot(id) {
   applyState(snap.state || "idle");
   renderFromSnapshot(snap);
   if (snap.report_html || snap.report_txt) showReports();
-  if (snap.state === "running") { openStream(); startStatusPolling(); }   // the stream replays the log
+  attachSlotStream(snap);
+}
+
+// A running slot streams live; a finished one (done / error / stopped) still has
+// its log and progress in the server buffer, and the stream replays them and
+// ends. Without this, opening a finished slot showed an empty log and
+// "Not started." above four PASSED rows (seen 2026-12-01).
+function attachSlotStream(snap) {
+  if (snap.state === "running") { openStream(); startStatusPolling(); }
+  else if ((snap.event_count || 0) > 0) openStream();
 }
 
 // ------------------------------------------------------- environment chips

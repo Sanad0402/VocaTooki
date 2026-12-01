@@ -1000,6 +1000,47 @@ def api_builds():
     return jsonify({"builds": targets.list_builds()})
 
 
+# ---- Builds tab: build the AltTester players from the panel --------------
+@app.route("/api/build/source")
+def api_build_source():
+    from runner import builds
+    return jsonify(builds.source_info())
+
+
+@app.route("/api/build/status")
+def api_build_status():
+    from runner import builds
+    return jsonify(builds.manager.status())
+
+
+@app.route("/api/build/log")
+def api_build_log():
+    from runner import builds
+    try:
+        offset = int(request.args.get("from", 0))
+    except ValueError:
+        offset = 0
+    return jsonify(builds.manager.log(offset))
+
+
+@app.route("/api/build/start", methods=["POST"])
+def api_build_start():
+    from runner import builds
+    body = request.get_json(silent=True) or {}
+    try:
+        cur = builds.manager.start(body.get("platforms") or [], body.get("source") or "head",
+                                   bool(body.get("clean")))
+    except builds.BuildError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"started": True, "current": cur})
+
+
+@app.route("/api/build/stop", methods=["POST"])
+def api_build_stop():
+    from runner import builds
+    return jsonify(builds.manager.stop())
+
+
 @app.route("/api/android/status")
 def api_android_status():
     from runner import android_device

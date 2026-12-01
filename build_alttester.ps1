@@ -70,7 +70,9 @@ trap {
 }
 $env:GIT_TERMINAL_PROMPT = '0'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Platforms = @($Platforms | ForEach-Object { "$_".Trim().ToLower() } | Where-Object { $_ })
+# "-Platforms webgl,android" arrives as ONE string through `powershell -File` (the panel's
+# Builds tab and build_alttester.bat start it that way): split on commas first.
+$Platforms = @($Platforms | ForEach-Object { "$_" -split ',' } | ForEach-Object { "$_".Trim().ToLower() } | Where-Object { $_ })
 $bad = @($Platforms | Where-Object { $_ -notin @('android', 'webgl') })
 if ($bad.Count) { throw "Unknown platform(s): $($bad -join ', '). Use android, webgl." }
 if (-not $Platforms.Count) { throw 'No platform given.' }

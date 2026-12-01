@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Voca Tooki - Test Runner</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=34">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=35">
 </head>
 <body>
   <header class="topbar">
@@ -186,6 +186,32 @@
           <button id="tab-results" class="on" type="button">Results <span id="fail-flag" class="flag"></span></button>
           <button id="tab-runs" type="button">Last runs <span id="runs-count" class="cnt"></span></button>
           <button id="tab-status" type="button">Release status</button>
+          <button id="tab-builds" type="button" title="Build the AltTester WebGL / Android players from the repo">Builds <span id="builds-flag" class="flag"></span></button>
+        </div>
+        <div id="pane-builds" class="hidden">
+          <div class="bp-form">
+            <div class="bp-col">
+              <div class="api-title">⚒ Source</div>
+              <div id="bp-source" class="api-list"><span class="muted">reading the repo…</span></div>
+            </div>
+            <div class="bp-col">
+              <div class="api-title">Platforms</div>
+              <label class="api-opt"><input type="checkbox" id="bp-webgl" checked> <b>WebGL</b> <span class="hint" style="margin:0">browser build, served on :8090</span></label>
+              <label class="api-opt"><input type="checkbox" id="bp-android"> <b>Android</b> <span class="hint" style="margin:0">APK with every Addressable packed</span></label>
+              <label class="api-opt" style="margin-top:6px"><input type="checkbox" id="bp-clean"> rebuild every Addressables bundle <span class="hint" style="margin:0">(clean; slower, use after content changes)</span></label>
+            </div>
+          </div>
+          <div class="bp-actions">
+            <button id="bp-start" type="button" class="primary">⚒ Build</button>
+            <button id="bp-stop" type="button" class="danger" disabled>■ Stop build</button>
+            <span id="bp-state" class="hint" style="margin:0"></span>
+          </div>
+          <p class="hint bp-note">Builds run in the dedicated worktrees under C:\Work (never the dev checkout), take about an hour per platform,
+            and land in <code>C:\Work\AltTester Builds</code>. A finished build appears in the Run dialog's build list on its own.
+            AltTester is put in only there: no scene or setting in the repo changes.</p>
+          <pre id="bp-log" class="log bp-log"></pre>
+          <div class="api-title" style="padding:12px 16px 0">Builds on disk</div>
+          <div id="bp-list" class="results"></div>
         </div>
         <div id="pane-results">
           <div id="results-toolbar" class="results-toolbar hidden">
@@ -322,6 +348,6 @@
   </div>
 
   <script src="{{ url_for('static', filename='status.js') }}?v=34"></script>
-  <script src="{{ url_for('static', filename='app.js') }}?v=36"></script>
+  <script src="{{ url_for('static', filename='app.js') }}?v=37"></script>
 </body>
 </html>
