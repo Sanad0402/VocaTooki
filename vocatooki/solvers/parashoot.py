@@ -124,6 +124,11 @@ def parashoot(altdriver):
 
         Letters are the visible front-face Texts. Hazards are cubes with no
         letter face showing -- bird / bomb / fruit crates.
+
+        One round trip lists everything WITH its position; only the Texts that
+        sit in the sky band are then asked for their text. Reading every Text on
+        the screen cost 30-40 round trips a pass (01/12/2026: 40 s per letter on
+        WebGL), and the crates had moved on by the time a pass ended.
         """
         cubes, letters = [], []
         for e in altdriver.get_all_elements(enabled=True):
@@ -134,11 +139,12 @@ def parashoot(altdriver):
                     if GUN[1] + BOXR*0.3 < p[1] < TOP:
                         cubes.append((p[0], p[1]))
                 elif nm == "Text":
+                    p = e.get_screen_position()       # free: the listing carries it
+                    if not (GUN[1] < p[1] < TOP):
+                        continue
                     t = (e.get_text() or "").strip().lower()
                     if len(t) == 1 and t.isalpha():
-                        p = e.get_screen_position()
-                        if GUN[1] < p[1] < TOP:
-                            letters.append((t, p[0], p[1]))
+                        letters.append((t, p[0], p[1]))
             except Exception:
                 continue
         hazards = [(cx, cy) for (cx, cy) in cubes
@@ -146,10 +152,16 @@ def parashoot(altdriver):
                               for (_, lx, ly) in letters)]
         return letters, hazards
 
+    # The cannon, its two rotate buttons and the fire button never move: one
+    # lookup each, not one per control-loop pass (the press itself still goes
+    # through the screen at the object's live position).
+    gun_obj = altdriver.find_object(By.NAME, "Gun_1")
+    BTN_AT = {name: P(name) for name in ("LeftButton", "RightButton")}
+    fire_btn = altdriver.find_object(By.NAME, "FireButton")
+
     def gun_tilt():
         try:
-            e = altdriver.find_object(By.NAME, "Gun_1").get_component_property(
-                RT, "localEulerAngles", CO)
+            e = gun_obj.get_component_property(RT, "localEulerAngles", CO)
             z = e["z"] if isinstance(e, dict) else 0.0
         except Exception:
             z = 0.0
@@ -173,7 +185,7 @@ def parashoot(altdriver):
         # of many short taps -- then ease in near the target, capped so a single
         # hold cannot overshoot wildly.
         dt = min(0.5, max(0.03, abs(err) / 95.0))
-        fid = altdriver.begin_touch(P(btn))
+        fid = altdriver.begin_touch(BTN_AT[btn])
         time.sleep(dt)
         altdriver.end_touch(fid)
 
@@ -205,7 +217,7 @@ def parashoot(altdriver):
         return True
 
     def fire():
-        altdriver.find_object(By.NAME, "FireButton").tap()
+        fire_btn.tap()                         # a screen tap at its live position
 
     # The cannon rotates freely with no hard stop -- holding a button long
     # enough spins the barrel all the way around, past horizontal and down.
@@ -261,39 +273,72 @@ def parashoot(altdriver):
     STALL_S = 60.0
     last_shot = time.time()
     committed = None
+    # The counter, the lost popup and the word's mask change only when a shot
+    # lands (or the game ends), so they are re-read every STATE_S or right after
+    # a hit - not on every pass. A pass is then the sky (one listing + the
+    # letters in the band) and the barrel angle, which is what aiming needs;
+    # the five extra round trips per pass were half the pass on WebGL
+    # (01/12/2026: 20-130 s per letter, the timer won at 6/12).
+    STATE_S = 1.5
+    state_at = 0.0
+    ms = set()
+    # A shot is watched for LASER_S (the beam's flight), and no second shot goes
+    # out within FIRE_COOLDOWN of the last one: one beam in the air at a time.
+    LASER_S = 0.9
+    FIRE_COOLDOWN = 1.0
+    last_fire = 0.0
 
     while True:
-        done, total = progress()
-        if total and done >= total:
-            print("[info] all %d words complete." % total)
-            break
-        if lost():
-            print("[ERROR] parashoot: the game was lost (FailureFeedbackPopup) at %d/%d, lives=%d"
-                  % (done, total, lives()))
-            return
+        if time.time() - last_fire < FIRE_COOLDOWN:
+            time.sleep(0.1)
+            continue
+        if time.time() - state_at >= STATE_S:
+            state_at = time.time()
+            done, total = progress()
+            if total and done >= total:
+                print("[info] all %d words complete." % total)
+                break
+            if lost():
+                print("[ERROR] parashoot: the game was lost (FailureFeedbackPopup) at %d/%d, lives=%d"
+                      % (done, total, lives()))
+                return
+            ms = missing()
         if time.time() - last_shot > STALL_S:
             print("[warn] parashoot: no clean shot for %.0fs at %d/%d, lives=%d — stopping."
                   % (time.time() - last_shot, done, total, lives()))
             return
 
-        ms = missing()
         if not ms:
             committed = None
+            time.sleep(0.2)                    # between words: the next one is loading
+            state_at = 0.0                     # read the new word on the next pass
             continue
         letters, hazards = scene()
         cur_tilt = gun_tilt()
 
         def try_fire(tl, tx, ty):
-            """Fire, log a real hit, and report whether the mask advanced."""
+            """Fire, WATCH the shot land, and report whether the mask advanced.
+
+            The laser takes a moment to reach the crate. With fast passes the
+            solver fired again before the first beam landed; the second beam
+            then flew through the gap the first had just made and hit whatever
+            was behind - three lives in two minutes (01/12/2026 18:57). So the
+            mask is polled for up to LASER_S after a shot, as a player watches
+            the shot, and no other shot is taken meanwhile (FIRE_COOLDOWN).
+            """
+            nonlocal state_at, last_fire
             before, m0 = done, prop("chosenWord")
             fire()
-            time.sleep(0.12)                   # brief — then immediately re-scan
-            now, total = progress()
-            m1 = prop("chosenWord")
-            if m1 != m0 or now != before:
-                print("[act] hit '%s' mask %r->%r prog %d/%d lives=%d"
-                      % (tl, m0, m1, now, total, lives()))
-                return True
+            last_fire = time.time()
+            while time.time() - last_fire < LASER_S:
+                time.sleep(0.15)
+                now, total = progress()
+                m1 = prop("chosenWord")
+                if m1 != m0 or now != before:
+                    print("[act] hit '%s' mask %r->%r prog %d/%d lives=%d"
+                          % (tl, m0, m1, now, total, lives()))
+                    state_at = 0.0             # the word/mask changed: re-read on the next pass
+                    return True
             return False
 
         # Opportunistic: fire any reachable, clear, missing-letter crate the

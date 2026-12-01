@@ -8,7 +8,7 @@ import re
 import time
 
 from alttester import By
-from vocatooki import ui_actions
+from vocatooki import pace, ui_actions
 
 
 def _pipes_trace(altdriver, path, difficulty=""):
@@ -54,7 +54,10 @@ def _pipes_trace(altdriver, path, difficulty=""):
     # last tail is driven harder. Easy only -- medium and hard are correct as is.
     LAST_TAIL_GAPS, LAST_TAIL_MAX = 20.0, 700.0 * S
     JUNCTION_RADIUS = 120.0 * S
-    STEP_PX, STEP_DUR = 10.0 * S, 0.03
+    # Every sample is one move_mouse round trip (~80 ms on WebGL): at 10 px a
+    # 1500 px path took ~16 s to trace, a person does it in 3. 20 px still sits
+    # well inside the pipe's width on the S-curves (01/12/2026).
+    STEP_PX, STEP_DUR = 20.0 * S, 0.03
     easy = "easy" in (difficulty or "").lower()
 
     pipes_at, letters, junctions = {}, [], []
@@ -226,10 +229,17 @@ def pipes(altdriver):
 
     done, total = progress()
     print("[info] starting pipes at %d/%d" % (done, total))
-    stuck = 0
     solved = set()
+    # Stalls are measured in TIME, not passes: a pass with every listed sentence
+    # already solved takes 0.3 s, and nine of them went by in two seconds while
+    # the board was still rebuilding (01/12/2026 19:32, "no progress" at 2/10).
+    STALL_S = 25.0
+    last_progress_at = time.time()
+    # Strokes completed since the counter last moved; past MAX_FRUITLESS the
+    # board is not taking them (the old "stuck > 8", per stroke now).
+    fruitless, MAX_FRUITLESS = 0, 8
 
-    for _ in range(60):
+    while time.time() - last_progress_at < STALL_S:
         done, total = progress()
         if total and done >= total:
             print("[info] all %d sentences solved." % total)
@@ -237,11 +247,7 @@ def pipes(altdriver):
 
         key, panel = answer_key()
         if not key:
-            stuck += 1
-            if stuck > 8:
-                print("[warn] no correct paths exposed — stopping.")
-                break
-            time.sleep(1.5)
+            time.sleep(1.0)
             continue
 
         # Medium exposes more than one sentence at a time, and a solved one can
@@ -252,28 +258,37 @@ def pipes(altdriver):
             if sentence in solved:
                 continue
             print("[act] [%s] %s" % (panel, sentence[:52]))
+            last_progress_at = time.time()          # a stroke under way is not a stall (25 s each headless)
             try:
                 if not _pipes_trace(altdriver, path, panel):
                     continue
             except Exception as e:
                 print("[warn] drag failed: %s" % e)
                 continue
-            time.sleep(2.0)
+            fruitless += 1                          # until the counter says otherwise below
+            if fruitless > MAX_FRUITLESS:
+                print("[warn] pipes: %d strokes in a row scored nothing — stopping." % MAX_FRUITLESS)
+                break
+            # The counter moves once the stroke is accepted: wait for that (it was
+            # a flat 2 s), then give the next board its rebuild.
+            pace.wait_until(lambda: progress()[0] != before, timeout=4.0, poll=0.3, floor=pace.AFTER_ANSWER)
             now, total = progress()
             if now != before:
                 print("[info] progress %d/%d" % (now, total))
                 solved.add(sentence)
                 before = now
-                time.sleep(2.5)   # let the next board finish rebuilding
+                fruitless = 0
+                time.sleep(1.0)   # let the next board finish rebuilding
                 break             # the board reshuffles after a solve — re-read
 
+        if fruitless > MAX_FRUITLESS:
+            break
         if before == done:
-            stuck += 1
-            if stuck > 8:
-                print("[warn] no progress — stopping.")
-                break
+            time.sleep(0.5)       # every listed sentence is done: the next board is coming
         else:
-            stuck = 0
+            last_progress_at = time.time()
+    else:
+        print("[warn] pipes: no progress for %.0fs — stopping." % STALL_S)
 
     done, total = progress()
     print("[done] pipes finished at %d/%d" % (done, total))

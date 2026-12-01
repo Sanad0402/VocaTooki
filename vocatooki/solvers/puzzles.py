@@ -7,7 +7,7 @@ still reachable as activitiesDemo.<name>.
 import time
 
 from alttester import By
-from vocatooki import ui_actions
+from vocatooki import pace, ui_actions
 from collections import Counter
 
 
@@ -16,6 +16,11 @@ from collections import Counter
 # two; this only ever stops a board that CANNOT be assembled from the pieces
 # the solver can read.
 MAX_PASSES_PER_SENTENCE = 12
+
+
+# How long a sentence whose pieces are not on screen yet is waited for before a
+# read counts as "nothing there" (the row scrolls in and its texts fill after Next).
+PIECES_PATIENCE = 8.0
 
 
 # Pieces of one sentence row share a y. Rows are told apart by the pieces'
@@ -42,11 +47,59 @@ def _screen_width(altdriver):
 
 
 def solve_puzzles(altdriver):
-    time.sleep(10)
     print("[INFO] Puzzle solver started...")
-    altdriver.wait_for_object(By.NAME, "ProgressText", timeout=15)
+    # The board is ready when its counter and manager answer (it was a flat 10 s
+    # first); a person still looks at the board before the first move.
+    pace.wait_until(lambda: altdriver.find_object(By.NAME, "ProgressText") and
+                    altdriver.find_object(By.NAME, "PuzzlesManager"), timeout=15, poll=0.5, floor=pace.THINK)
     progress = altdriver.find_object(By.NAME, "ProgressText")
     manager = altdriver.find_object(By.NAME, "PuzzlesManager")
+
+    # Piece TEXTS are read once and remembered by piece name: a board of 168
+    # slots cost 168 round trips per full read (13 s on WebGL, once per sentence
+    # and again on every widened window). A swap changes the two pieces
+    # swapped, so those two are forgotten and re-read; positions are never
+    # cached (the listing carries them, fresh, every time).
+    texts = {}
+
+    def piece_text(e):
+        word = texts.get(e.name)
+        if word is None:
+            try:
+                word = e.get_component_property("PuzzlePiece", "text.text", "Assembly-CSharp") or ""
+            except Exception:
+                word = ""
+            if word:
+                # Only a real word is remembered: a piece read while its row
+                # scrolls in answers "" (01/12/2026 19:28, sentence 2 read as
+                # empty for good), and an empty answer must be asked again.
+                texts[e.name] = word
+        return word
+
+    def forget(*objs):
+        for o in objs:
+            texts.pop(getattr(o, "name", None), None)
+
+    def piece_positions():
+        """{piece name: (x, y)} of the pieces on screen, from one listing."""
+        out = {}
+        for e in altdriver.get_all_elements():
+            if e.name.isdigit() and e.enabled and playable(e):
+                out[e.name] = (round(float(e.x)), round(float(e.y)))
+        return out
+
+    def wait_board_still(timeout=8.0, floor=1.0):
+        """Wait until the pieces stop moving (two listings agree) and some are on
+        screen: the board scrolls between sentences and animates its swaps."""
+        start = time.time()
+        last = None
+        while time.time() - start < timeout:
+            now = piece_positions()
+            if now and now == last and time.time() - start >= floor:
+                return True
+            last = now
+            time.sleep(0.4)
+        return False
 
     # "3/6" — the second half is how many sentences this puzzle has.
     raw = progress.get_text()
@@ -122,9 +175,8 @@ def solve_puzzles(altdriver):
             num = int(e.name)
             if num < start_idx or num > end_idx or not e.enabled or not playable(e):
                 continue
-            try:
-                word = e.get_component_property("PuzzlePiece", "text.text", "Assembly-CSharp")
-            except Exception:
+            word = piece_text(e)
+            if not word:
                 continue
             if freq.get(word, 0) > 0:
                 pieces.append({"obj": e, "text": word})
@@ -140,10 +192,7 @@ def solve_puzzles(altdriver):
         for e in altdriver.get_all_elements():
             if not e.name.isdigit() or not e.enabled or not playable(e):
                 continue
-            try:
-                word = e.get_component_property("PuzzlePiece", "text.text", "Assembly-CSharp")
-            except Exception:
-                continue
+            word = piece_text(e)
             if word:
                 out[int(e.name)] = word
         return out
@@ -188,10 +237,7 @@ def solve_puzzles(altdriver):
         for e in altdriver.get_all_elements():
             if not e.name.isdigit() or not e.enabled or not playable(e):
                 continue
-            try:
-                word = e.get_component_property("PuzzlePiece", "text.text", "Assembly-CSharp")
-            except Exception:
-                continue
+            word = piece_text(e)
             if word:
                 pieces.append({"obj": e, "text": word})
 
@@ -213,6 +259,7 @@ def solve_puzzles(altdriver):
     # A retry resumes a part-done board: start counting at the sentence the
     # game is on, so the messages and the fallback window match it (it used to
     # restart at 1 and call sentence 7 "sentence 2/7").
+    wait_board_still(floor=0.5)                      # the board animates in after the intro
     first = _puzzle_progress(progress) or 0
     for i in range(min(first, total), total):
         # The puzzle may already be part-done (a retry resumes a board that a
@@ -225,6 +272,11 @@ def solve_puzzles(altdriver):
             break
 
         print(f"\n--- Sentence {i+1}/{total} ---")
+        # The game deals NEW words into the slots for each sentence (01/12/2026
+        # 20:08: with the texts remembered across sentences, sentence 2 matched
+        # nothing on the board). The cache lives for one sentence: it still
+        # saves the window re-read after every swap.
+        texts.clear()
         time.sleep(0.5)
 
         target = manager.get_component_property(
@@ -284,6 +336,15 @@ def solve_puzzles(altdriver):
 
         for _pass in range(1, MAX_PASSES_PER_SENTENCE + 1):
             pieces = read_now()
+            if not pieces:
+                # Nothing of this sentence on screen: the board is still moving
+                # (a scroll, a swap animation) or its texts are not filled yet.
+                # Give it up to PIECES_PATIENCE instead of counting three empty
+                # reads in one second as a dead board.
+                until = time.time() + PIECES_PATIENCE
+                while not pieces and time.time() < until:
+                    wait_board_still(timeout=2.0, floor=0.5)
+                    pieces = read_now()
             current = [p["text"] for p in pieces]
             print("[CURRENT]", " ".join(current))
 
@@ -358,13 +419,14 @@ def solve_puzzles(altdriver):
 
                 try:
                     a_obj.click()
-                    time.sleep(0.2)
+                    time.sleep(pace.TAP_GAP)
                     b_obj.click()
-                    time.sleep(1)
+                    time.sleep(pace.AFTER_ANSWER)    # the two pieces trade places
                 except Exception:
                     print(" [WARNING] Swap click failed.")
                     continue
 
+                forget(a_obj, b_obj)                 # their texts changed: re-read those two
                 pieces = read_now()
                 current = [p["text"] for p in pieces]
                 print("[AFTER SWAP]", " ".join(current))
@@ -375,12 +437,13 @@ def solve_puzzles(altdriver):
                     print(f" [REVERT] '{want}' not correct - reverting.")
                     try:
                         a_obj.click()
-                        time.sleep(1)
+                        time.sleep(pace.TAP_GAP)
                         b_obj.click()
-                        time.sleep(1)
+                        time.sleep(pace.AFTER_ANSWER)
                     except Exception:
                         print(" [WARNING] Revert failed.")
 
+                    forget(a_obj, b_obj)
                     pieces = read_now()
                     current = [p["text"] for p in pieces]
                     print("[AFTER REVERT]", " ".join(current))
@@ -409,14 +472,26 @@ def solve_puzzles(altdriver):
 
         print("[NEXT] Clicking next button...")
         try:
-            time.sleep(1.5)
+            time.sleep(pace.THINK)
             next_btn = altdriver.find_object(By.NAME, "nextButton")
             next_btn.click()
         except Exception:
             print("[WARNING] Failed to click Next.")
 
-        print("[WAIT] Waiting 5s for next sentence to load...")
-        time.sleep(6.5)
+        # The next sentence is up when the manager names a different one (it
+        # was a flat 6.5 s); the board's rebuild gets 1.5 s at least.
+        built = " ".join(target)
+        if i < total - 1:
+            pace.wait_until(lambda: (manager.get_component_property(
+                "com.kideo.learn.english.PuzzlesManager", "currentSentence_", "Assembly-CSharp") or "") != built,
+                timeout=10.0, poll=0.5, floor=1.5)
+            # The board then SCROLLS to the next sentence's row; read while it
+            # moves and no piece is on screen (01/12/2026 19:12: "found 0/8
+            # pieces", sentence given up in one second). Wait until two listings
+            # in a row show the pieces at the same places.
+            wait_board_still()
+        else:
+            time.sleep(1.5)                          # the last sentence: let the board close out
 
     # Say what happened instead of reporting success for a board that was left
     # half-built. Raising hands it to the caller's 3-attempt retry (utilsdemo),

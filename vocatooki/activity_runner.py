@@ -11,7 +11,7 @@ import logging
 import time
 from alttester import By
 
-from vocatooki import instructions_parrot, login_session, scene_names, scenes, ui_actions
+from vocatooki import instructions_parrot, login_session, pace, scene_names, scenes, ui_actions
 
 
 FAILED_ACTIVITIES = set()
@@ -91,7 +91,7 @@ def wait_for_activity_list(altdriver, timeout=ACTIVITY_LIST_TIMEOUT):
         time.sleep(0.5)
     return _on_activity_list(altdriver)
 
-def _get_current_activity_with_retry(altdriver, prev_scene=None, max_attempts=10, waits=(2,5,10,15,30,45)):
+def _get_current_activity_with_retry(altdriver, prev_scene=None, max_attempts=10, waits=(1, 2, 3, 5, 8, 13, 20, 30)):
     """
     Polls AltTesterUtils.GetCurrentActivity until it returns a non-empty value
     and (optionally) different from prev_scene. Returns the scene string or None.
@@ -478,7 +478,7 @@ def run_activity(altdriver, activity):
         print(f"[WARN] Failed to get previous scene (before click): {e}")
         prev_scene = None
 
-    time.sleep(3)
+    time.sleep(pace.THINK)                           # a person looks at the list, then taps
     if not ui_actions._press(activity, altdriver):
         # No press could be delivered at all (off screen and no object press
         # either). Say so, rather than wait 20 minutes for an activity that
@@ -488,10 +488,14 @@ def run_activity(altdriver, activity):
                        f"the activity thumb could not be pressed: {last.get('kind', '?')}"
                        + (f" by '{last['blocker']}'" if last.get("blocker") else ""))
         return
-    time.sleep(10)  # small settle time before polling
+    # The activity scene loads in 2-4 s; it used to be a flat 10 s here plus
+    # 5/8/15/40/120/240 s between polls (23 minutes on a board that never opened,
+    # 01/12/2026). Poll from 2 s on, backing off to ~2.5 minutes in all.
+    time.sleep(2)
 
     # --- get new scene with retries ---
-    scene = _get_current_activity_with_retry(altdriver, prev_scene=prev_scene, max_attempts=10, waits=(5,8,15,40,120,240))
+    scene = _get_current_activity_with_retry(altdriver, prev_scene=prev_scene, max_attempts=12,
+                                             waits=(1, 1, 2, 2, 3, 5, 8, 13, 20, 30, 30))
     if not scene:
         # We never detected a new activity; treat as unmapped/not detected
         activity_report.append({
@@ -569,8 +573,12 @@ def run_activity(altdriver, activity):
 
     try:
         if scene == 'CROSSWORD2':
-            print("[INFO] Waiting 15 seconds for CROSSWORD2 to load")
-            time.sleep(15)
+            # The board builds its grid and keyboard after the scene opens; wait
+            # for them (it was a flat 15 s, most of it idle).
+            ready = pace.wait_until(
+                lambda: altdriver.find_objects(By.NAME, "FillLetter") and altdriver.find_objects(By.NAME, "Letter"),
+                timeout=15, poll=0.5, floor=pace.THINK)
+            print("[INFO] CROSSWORD2 board " + ("ready" if ready else "not seen within 15 s - playing anyway"))
 
         # THREE attempts before this counts as a failure — the same rule the
         # guest walk and the exams follow. Solvers re-read the board, so a
@@ -1282,7 +1290,7 @@ def _solve_activity_once(altdriver, target_scene, title_hint=None):
         except Exception:
             prev_scene = None
         thumb.click()
-        time.sleep(8)
+        time.sleep(2)                                # the scene loads in 2-4 s; the poll does the rest
         scene = _get_current_activity_with_retry(altdriver, prev_scene=prev_scene)
         if scene == target_scene:
             return _play_activity(altdriver, target_scene, solvers, result)
@@ -1305,7 +1313,7 @@ def _solve_activity_once(altdriver, target_scene, title_hint=None):
         except Exception:
             prev_scene = None
         thumbs[i].click()
-        time.sleep(8)
+        time.sleep(2)
         scene = _get_current_activity_with_retry(altdriver, prev_scene=prev_scene)
         if scene == target_scene:
             logging.info(f"[Activity] Found {target_scene} at thumb {i}; solving")

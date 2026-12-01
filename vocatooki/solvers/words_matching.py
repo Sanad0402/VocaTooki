@@ -1,29 +1,14 @@
 """WORDS_MATCHING_QUIZ (moving): match each word to its meaning.
 
-Moved out of Activities/activitiesDemo.py unchanged (2026-09-22); every name is
-still reachable as activitiesDemo.<name>.
+Moved out of Activities/activitiesDemo.py (2026-09-22); every name is still
+reachable as activitiesDemo.<name>. Since 01/12/2026 it runs on the game's state
+through solvers.choice_quiz (no fixed sleeps, human floors).
 """
 
-import time
-
-from alttester import By
+from vocatooki.solvers import choice_quiz
 
 
 def moving(altdriver):
-    """Solves the Words Matching Quiz by clicking the correct option."""
-    total = int(altdriver.find_object(By.NAME, "ProgressText").get_text().split('/')[1])
-
-    for _ in range(total):
-        time.sleep(3)
-        answer_index = altdriver.find_object(By.NAME, "Canvas")\
-            .get_component_property("WordsMatchingQuiz", "answerIndex", "Assembly-CSharp")
-        options = altdriver.find_objects(By.NAME, "Button")
-
-        for option in options:
-            idx = option.get_component_property("ChoiceClick", "index", "Assembly-CSharp")
-            if idx == answer_index:
-                option.click()
-                time.sleep(2)
-                break
-
+    """Solves the Words Matching Quiz by pressing the option the game marks correct."""
+    choice_quiz.solve(altdriver, "WordsMatchingQuiz", "Moving")
     print("[INFO] Moving activity complete")

@@ -9,6 +9,7 @@ import time
 
 from alttester import By
 
+from vocatooki import pace
 from vocatooki.solvers.text_utils import is_rtl
 
 
@@ -102,7 +103,7 @@ def turtle_island(altdriver):
     # main word loop
     for word_i in range(total):
         print(f"\n====== solving word {word_i + 1}/{total} ======")
-        time.sleep(2)
+        time.sleep(pace.THINK)                       # looking at the new word's turtles
 
         # Re-read per word: the lesson's language decides the solve direction.
         is_rtl_word = detect_rtl()
@@ -121,7 +122,7 @@ def turtle_island(altdriver):
                 if true_raw is None or str(true_raw).strip().lower() == "null":
                     print(f"[action] removing {t.name} (false letter)")
                     t.tap()
-                    time.sleep(2)
+                    time.sleep(1.0)                  # the turtle swims off; next one
             except Exception:
                 pass
 
@@ -238,10 +239,10 @@ def turtle_island(altdriver):
                 start = press_point(wrong["obj"])
                 end = press_point(best["obj"])
                 altdriver.swipe(start, end, 1.0)
-                time.sleep(1.5)
+                time.sleep(1.0)                      # the two turtles trade places
             except Exception as e:
                 print(f"[error] swap failed: {e}")
-                time.sleep(1.5)
+                time.sleep(1.0)
 
         print("[info] word completed.\n")
 

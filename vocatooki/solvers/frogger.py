@@ -7,7 +7,7 @@ still reachable as activitiesDemo.<name>.
 import time
 
 from alttester import By
-from vocatooki import ui_actions
+from vocatooki import pace, ui_actions
 
 from vocatooki.activity_runner import read_activity_progress
 from vocatooki.solvers.text_utils import is_rtl, normalize_text
@@ -21,7 +21,11 @@ def _frog_key(word):
 
 
 def _frogger_tiles(altdriver):
-    """(word, clickable tile) for every word tile ON SCREEN right now."""
+    """(word, tile label) for every word tile ON SCREEN right now.
+
+    The LABEL is kept, not its parent: the tile is pressed through the screen at
+    the label's position and the button owning it takes the tap, so the board
+    is read in one round trip per label instead of two (01/12/2026)."""
     try:
         width, height = (float(v) for v in altdriver.get_application_screensize())
     except Exception:
@@ -31,10 +35,19 @@ def _frogger_tiles(altdriver):
         if width and not (0 <= t.x <= width and 0 <= t.y <= height):
             continue                                  # a hidden copy clicks nothing
         try:
-            tiles.append((_frog_key(t.get_text()), t.get_parent()))
+            tiles.append((_frog_key(t.get_text()), t))
         except Exception:
             continue
     return tiles
+
+
+def _press_tile(altdriver, label_obj):
+    """Tap the tile at its label's live position; the object press is the fallback."""
+    if not ui_actions.press_on_screen(altdriver, label_obj, label="word tile"):
+        try:
+            label_obj.get_parent().click()
+        except Exception:                            # noqa: BLE001
+            pass
 
 
 def _frogger_has_empty_blank(altdriver):
@@ -147,6 +160,7 @@ def frogger(altdriver):
     # Driven by the PROGRESS, not a fixed count: a sentence the game rejects is
     # played again instead of using up one of the rounds.
     rounds = 0
+    last_sentence = None
     while rounds < num_words * 2 + 2:
         done, total = read_activity_progress(altdriver)
         if total and done >= total:
@@ -155,10 +169,16 @@ def frogger(altdriver):
             print("[ERROR] Frogger: the game was lost")
             break
         rounds += 1
-        time.sleep(3)
-
-        sentence = altdriver.find_object(By.NAME, 'FroggerGameManager')\
-            .get_component_property('com.kideo.learn.english.Frogger.FroggerGameManager', 'selectedSentence', 'Assembly-CSharp')
+        # The next sentence is waited for (it changes once the frog has crossed),
+        # with a person's reading time as the floor - not a flat 3 s.
+        sentence = pace.wait_for_change(
+            lambda: altdriver.find_object(By.NAME, 'FroggerGameManager').get_component_property(
+                'com.kideo.learn.english.Frogger.FroggerGameManager', 'selectedSentence', 'Assembly-CSharp'),
+            last_sentence, timeout=8.0, floor=pace.THINK)
+        if not sentence:
+            print("[WARN] Frogger: no sentence to solve yet")
+            continue
+        last_sentence = sentence
         print('Current sentence to solve:', sentence)
 
         # Only the words that go in the blanks, taken by the blank's position.
@@ -192,14 +212,14 @@ def frogger(altdriver):
                     if exact:
                         break                   # never fill a later blank first
                     continue
-                tiles[hit][1].click()
+                _press_tile(altdriver, tiles[hit][1])
                 used.add(hit)
                 remaining.remove(word)
-                time.sleep(1.8)
+                time.sleep(1.0)                      # the word flies to the backpack; next pick
             if (not _frogger_has_empty_blank(altdriver)
                     and (not exact or _frogger_bag(altdriver) == list(words))):
                 break
-            time.sleep(1.5)
+            time.sleep(1.0)
         if (_frogger_has_empty_blank(altdriver)
                 or (exact and _frogger_bag(altdriver) != list(words))):
             print(f"[ERROR] Frogger: blanks not filled right ({_frogger_bag(altdriver)} "
@@ -216,6 +236,8 @@ def frogger(altdriver):
         frog.set_component_property("UnityEngine.Transform", "position", "UnityEngine.CoreModule", final_line)
 
         click_by_name(altdriver, "UpButton")
-        time.sleep(5)
+        # The frog crosses and the counter moves; wait for THAT (it was a flat 5 s).
+        pace.wait_until(lambda: read_activity_progress(altdriver)[0] > done, timeout=8.0, poll=0.4,
+                        floor=1.5)
 
     print("[INFO] Frogger activity complete")

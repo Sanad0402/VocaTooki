@@ -8,6 +8,8 @@ import time
 
 from alttester import By
 
+from vocatooki import pace
+
 
 # --- CROSSWORD2 board reading -------------------------------------------------
 # Crossword words INTERSECT: a cell can already be filled by an earlier word.
@@ -138,9 +140,14 @@ def crosswords2(altdriver):
     }
     print(f"[DEBUG] Available letters : {list(letters_map.keys())}")
 
+    previous = None
     for i in range(number_of_words):
         print(f"[INFO] Solving word {i + 1} of {number_of_words}")
-        time.sleep(3)
+        # The next word is waited for (the generator's selected word changes),
+        # not slept for: it was a flat 3 s per word (01/12/2026). A person reads
+        # the clue first (pace.THINK).
+        selected = pace.wait_for_change(lambda: _cw_selected_word(altdriver)[0] or None, previous,
+                                        timeout=8.0, floor=pace.THINK)
 
         # Stop once the board is done. The loop is sized from ProgressText, but
         # the activity can finish on an earlier pass; without this the last pass
@@ -153,8 +160,11 @@ def crosswords2(altdriver):
         if solved is not None and solved >= number_of_words:
             print(f"[INFO] crossword: all {number_of_words} words solved, stopping")
             break
+        if selected == previous:
+            print("[WARN] crossword: the selected word did not change since the last one")
 
         word, points = _cw_selected_word(altdriver)
+        previous = word or selected
         if word:
             word = word.lower()
             to_press = _cw_letters_to_press(altdriver, word, points)
@@ -176,7 +186,7 @@ def crosswords2(altdriver):
             if letter in letters_map:
                 letters_map[letter].click()
                 print(f"[ACTION] Clicked letter: {letter}")
-                time.sleep(0.2)
+                time.sleep(pace.TYPE_GAP)            # a fast typist, no faster
             else:
                 print(f"[WARNING] Letter not found: {letter}")
 
@@ -198,7 +208,7 @@ def crosswords2_kl(altdriver):
     # ✅ Step 2: Iterate through each word
     for i in range(number_of_words):
         print(f"[INFO] Solving word {i + 1} of {number_of_words}")
-        time.sleep(3)
+        time.sleep(pace.THINK)                       # reading the clue (it was 3 s)
 
         # Get current target word
         current_word_obj = altdriver.find_object(By.NAME, "RTLTMPWordPanel")
@@ -212,12 +222,12 @@ def crosswords2_kl(altdriver):
             if letter in letters_map:
                 letters_map[letter].click()
                 print(f"[ACTION] Clicked letter: {letter}")
-                time.sleep(0.2)
+                time.sleep(pace.TYPE_GAP)
             else:
                 print(f"[WARNING] Letter not found: {letter}")
 
         # Wait before next word loads
-        time.sleep(1)
+        time.sleep(pace.AFTER_ANSWER)
 
     print("[INFO] Crosswords2 activity complete ✅")
 

@@ -206,16 +206,21 @@ def tetris(altdriver):
         cx, ry, rh = geo["colx"], geo["rowy"], geo["row_h"]
         x_lo, x_hi = cx[0] - rh, cx[-1] + rh
         y_lo, y_hi = ry[0] - rh, ry[-1] + rh
+        # The listing carries every object's position for free; only the Texts
+        # INSIDE the grid are asked for their text. Reading every Text on the
+        # screen first cost 30-40 round trips per read, several reads per piece
+        # (01/12/2026: 3-7 minutes for a few words on WebGL).
         for e in altdriver.get_all_elements(enabled=True):
             if e.name == "Text":
+                p = e.get_screen_position()
+                if not (x_lo <= p[0] <= x_hi and y_lo <= p[1] <= y_hi):
+                    continue
                 try:
                     t = (e.get_text() or "").strip().lower()
                 except Exception:
                     t = ""
                 if len(t) == 1 and t.isalpha():
-                    p = e.get_screen_position()
-                    if x_lo <= p[0] <= x_hi and y_lo <= p[1] <= y_hi:
-                        out.append((t, p[0], p[1]))
+                    out.append((t, p[0], p[1]))
         return out
 
     def bottom_row_letters():
