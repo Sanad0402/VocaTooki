@@ -809,8 +809,11 @@ class RunManager:
         self._stop_event.set()
         self._log("[STOP] Stopping now — ending the current run...")
         # Sever the lesson-range driver and/or kill the pytest subprocess so the
-        # run unwinds immediately instead of finishing the current item.
-        self._close_driver()
+        # run unwinds immediately instead of finishing the current item. On a
+        # thread of its own: AltDriver.stop() can hang on its websocket close for
+        # minutes while the run is already over, and the Stop request waited on it
+        # (01/12/2026 16:17, the panel's /api/stop never answered).
+        threading.Thread(target=self._close_driver, name="stop-driver", daemon=True).start()
         self._terminate_proc()
         return True
 

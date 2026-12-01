@@ -135,15 +135,63 @@ def desktop_apps(since=None):
     return live
 
 
-def wait_for_app(desktop_platform, since, timeout=APP_CONNECT_TIMEOUT, log=print):
+LOG_LAG_GRACE = 45          # seconds the app's socket may be up before we stop trusting the log
+
+
+def test_browser_sockets():
+    """Established connections from a test-profile Chrome to the AltTester server port:
+    the WebGL game's own SDK link (one for commands, one for live update). This is the
+    game's connection itself, not a log line about it, so it is never late."""
+    script = ("$ids = Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+              "Where-Object { $_.CommandLine -like '*VocaTookiWebGLTest*' } | ForEach-Object { $_.ProcessId }; "
+              f"Get-NetTCPConnection -RemotePort {13000} -State Established -ErrorAction SilentlyContinue | "
+              "Where-Object { $ids -contains $_.OwningProcess } | ForEach-Object { $_.OwningProcess }")
+    try:
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                             capture_output=True, text=True, timeout=30, creationflags=0x08000000).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    return len([l for l in out.splitlines() if l.strip().isdigit()])
+
+
+def wait_for_app(desktop_platform, since, timeout=APP_CONNECT_TIMEOUT, log=print, alive=None):
+    """The app id of the ``desktop_platform`` app that connected to AltTester Desktop
+    after ``since`` (read from the Desktop's log), or "" when the app is demonstrably
+    connected (``alive()`` true, e.g. the game's own socket to the server) but the
+    Desktop has not written its log line within LOG_LAG_GRACE seconds.
+
+    The Desktop's log lags: on 01/12/2026 16:06 the WebGL app connected at 16:06:24
+    (the game's green panel said so and its socket was up), the line reached the log
+    only after 16:11, and a run waiting on the log timed out at 240s. Unpinned, the
+    driver still reaches the app by platform; pinning only matters when two apps of
+    the SAME platform are connected, which the fallback reports.
+    """
     end = time.time() + timeout
     last = -1
+    alive_since = None
     while time.time() < end:
         apps = {a: p for a, p in desktop_apps(since).items() if p.startswith(desktop_platform)}
         if apps:
             app_id = sorted(apps)[-1]
             log(f"[Target] {desktop_platform} app {app_id} connected to AltTester Desktop")
             return app_id
+        if alive is not None:
+            try:
+                up = bool(alive())
+            except Exception:                        # noqa: BLE001 - diagnostic only
+                up = False
+            if up and alive_since is None:
+                alive_since = time.time()
+                log(f"[Target] the {desktop_platform} app holds its connection to the AltTester server; "
+                    f"waiting up to {LOG_LAG_GRACE}s for AltTester Desktop to log it")
+            elif not up:
+                alive_since = None
+            if alive_since is not None and time.time() - alive_since >= LOG_LAG_GRACE:
+                others = {a: p for a, p in desktop_apps().items() if p.startswith(desktop_platform)}
+                log(f"[Target] WARNING: AltTester Desktop has not logged the {desktop_platform} app after "
+                    f"{LOG_LAG_GRACE}s although it is connected (its log lags, seen 01/12/2026); connecting "
+                    f"by platform only" + (f" - other {desktop_platform} apps known: {others}" if others else ""))
+                return ""
         waited = int(end - time.time())
         if waited // 30 != last:
             last = waited // 30
@@ -312,7 +360,8 @@ def prepare(target, cfg, log=print):
         except android_device.AndroidError as exc:
             raise TargetError(str(exc))
         cfg["device"] = serial
-    app_id = wait_for_app(spec["desktop_platform"], since, log=log)
+    app_id = wait_for_app(spec["desktop_platform"], since, log=log,
+                          alive=(test_browser_sockets if target == "webgl" else None))
     cfg["platform"] = spec["platform"]
     cfg["app_id"] = app_id
     cfg["host"], cfg["port"] = "127.0.0.1", 13000

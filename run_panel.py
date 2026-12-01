@@ -19,6 +19,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# Launched without console handles (a hidden window whose redirect failed, 01/12/2026)
+# Python sets sys.stdout/sys.stderr to None; logging's StreamHandler then printed a
+# "--- Logging error ---" traceback into the RUN log on every HTTP request. Give the
+# streams somewhere to go before any handler is made.
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w", encoding="utf-8"))  # noqa: SIM115 - lives for the process
+
 # Make sure the project root is importable when launched directly.
 _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
