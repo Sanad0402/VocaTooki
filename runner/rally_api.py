@@ -604,6 +604,33 @@ class RallyAPIClient:
                         folder_map[parent_ref]["id"]
                     )
 
+            # Other systems' suites share this Rally project (Evalu has its own
+            # repo and panel on :5050). Leave their whole folder trees out, or a
+            # sync here imports them and offers to generate AltTester tests for a
+            # web app. Top-level folder names, comma-separated.
+            excluded_roots = {n.strip().lower() for n in
+                              os.getenv("RALLY_EXCLUDE_FOLDERS", "Evalu").split(",") if n.strip()}
+            parent_of = {f["_ref"]: (f.get("Parent") or {}).get("_ref") for f in folders}
+
+            def _in_excluded_tree(ref):
+                seen = set()
+                while ref and ref not in seen:
+                    seen.add(ref)
+                    if (not parent_of.get(ref) and
+                            folder_map.get(ref, {}).get("name", "").strip().lower() in excluded_roots):
+                        return True
+                    ref = parent_of.get(ref)
+                return False
+
+            skip_refs = {r for r in folder_map if _in_excluded_tree(r)}
+            if skip_refs:
+                before = len(test_cases)
+                folder_map = {r: v for r, v in folder_map.items() if r not in skip_refs}
+                test_cases = [tc for tc in test_cases
+                              if (tc.get("TestFolder") or {}).get("_ref") not in skip_refs]
+                logger.info(f"Left out {len(skip_refs)} folders / {before - len(test_cases)} cases "
+                            f"of excluded suites: {sorted(excluded_roots)}")
+
             # Build test case list (Rally links test cases via TestFolder, not Folder)
             test_list = []
             used_folder_ids = set()
