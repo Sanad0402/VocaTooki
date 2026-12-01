@@ -118,8 +118,12 @@ def install(serial, apk, log=print):
     out = _adb("install", "-r", "-g", str(apk), serial=serial, check=False, timeout=900)
     if "Success" in out:
         return True
-    if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in out or "signatures do not match" in out:
-        log("[Android] a differently signed copy is installed (the store build) - removing it first")
+    if any(k in out for k in ("INSTALL_FAILED_UPDATE_INCOMPATIBLE", "signatures do not match",
+                                "INSTALL_FAILED_VERSION_DOWNGRADE")):
+        # The store build is installed: different signature, and often a NEWER version
+        # than the commit being tested (5.0.1/196 vs 5.0.0/192 on 2026-12-01). Either way
+        # it has to go first; its data on the test device goes with it.
+        log("[Android] a store copy is installed (other signature / newer version) - removing it first")
         _adb("uninstall", PACKAGE, serial=serial, check=False, timeout=120)
         out = _adb("install", "-r", "-g", str(apk), serial=serial, check=False, timeout=900)
         if "Success" in out:

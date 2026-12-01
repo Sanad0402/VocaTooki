@@ -76,7 +76,10 @@ def list_builds():
             for name in ("Android", "WebGL"):
                 sub = folder / name
                 info = sub / "build-info.json"
-                if name in platforms or not info.exists():
+                # A platform the script marked ok (or did not list) needs no fallback; one it
+                # marked FAILED is re-checked - the player may exist all the same (the script
+                # once read an empty exit code from a successful Unity, 2026-12-01).
+                if (name in platforms and platforms[name]["ok"]) or not info.exists():
                     continue
                 try:
                     data = json.loads(info.read_text(encoding="utf-8"))
