@@ -248,6 +248,36 @@ BEFORE_SCREEN_PRESS = []
 ORIGINAL_OBJECT_ACTIONS = {}
 
 
+# The game's end-of-activity popups (won or lost). A press whose target sits UNDER
+# one of them is a solver that has not noticed the round is over - it would tap
+# under the popup for ever (UNSCRAMBLE_QUIZ and PARASHOOT, 01/12/2026). Since then
+# such a press raises RoundOver and the activity runner decides: a won round is
+# finished, a lost one is retried. Pressing the popup's OWN buttons is unaffected.
+RESULT_POPUPS = ("FeedbackPopup(Clone)", "FailureFeedbackPopup(Clone)",
+                 "KideoLandFeedbackPopup(Clone)", "KideoLandFailureFeedbackPopup(Clone)")
+
+
+class RoundOver(RuntimeError):
+    """A screen press landed under the game's result popup: the round is over."""
+
+    def __init__(self, target, popup):
+        super().__init__(f"'{target}' is under '{popup}': the round is over")
+        self.target, self.popup = target, popup
+
+
+def _result_popup_over(hit):
+    """The result popup ``hit`` belongs to (itself or an ancestor), or ""."""
+    node = hit
+    for _ in range(HIT_ANCESTOR_DEPTH + 1):
+        if node is None:
+            return ""
+        name = getattr(node, "name", "") or ""
+        if name in RESULT_POPUPS:
+            return name
+        node = _parent_of(node)
+    return ""
+
+
 class PressOutcome:
     """What ``press_on_screen`` did. Truthy only when a tap was delivered."""
 
@@ -498,6 +528,9 @@ def press_on_screen(altdriver, obj, label=""):
     elif not _reaches(hit, obj):
         blocker = getattr(hit, "name", "") or "?"
         record_finding("covered", name, blocker=blocker, note=f"at {_rounded(point)}")
+        popup = _result_popup_over(hit)
+        if popup:
+            raise RoundOver(name, popup)
     try:
         altdriver.tap(point)
     except Exception as e:                           # noqa: BLE001

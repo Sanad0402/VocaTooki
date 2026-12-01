@@ -587,9 +587,16 @@ def run_activity(altdriver, activity):
             try:
                 activity_map[scene](altdriver)
             except Exception as solver_error:
+                # The solver may have tripped over the game's result popup
+                # (ui_actions.RoundOver): a WON round is simply finished.
+                finished, note = activity_finished(altdriver, settle=1.0)
+                if finished:
+                    print(f"[INFO] {scene}: the solver stopped on the result screen ({note})")
+                    break
                 print(f"[WARN] {scene} failed on attempt {attempt}/3: {solver_error}")
                 if attempt == 3:
                     raise
+                retry_lost_activity(altdriver)                 # a LOST round: Retry first
                 _reopen_if_left(altdriver, scene, thumb_x, attempt)
                 time.sleep(2)
                 continue
