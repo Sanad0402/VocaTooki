@@ -414,12 +414,18 @@ def tetris(altdriver):
             print("[warn] tetris: no way back to the activity list")
             return False
         thumb = activity_runner.find_activity_thumb(altdriver, here or "TETRIS")
-        if thumb is None or not ui_actions._press(thumb):
-            print("[warn] tetris: the TETRIS thumb could not be pressed")
-            return False
-        if here and not scenes.wait_for_scene(altdriver, here, timeout=40):
-            print(f"[warn] tetris: {here} did not open again")
-            return False
+        if thumb is not None and ui_actions._press(thumb):
+            if here and not scenes.wait_for_scene(altdriver, here, timeout=40):
+                print(f"[warn] tetris: {here} did not open again")
+                return False
+        else:
+            # Thumb titles are localised (Arabic on vt354003, 01/12/2026), so the
+            # title lookup finds nothing. The runner remembers where the thumb that
+            # opened this activity sits: open by position; the scene that opens decides.
+            x = activity_runner.CURRENT_THUMB_X
+            if x is None or not activity_runner._open_activity_again(altdriver, here or "TETRIS", x):
+                print("[warn] tetris: the TETRIS thumb could not be pressed (by title or by position)")
+                return False
         instructions_parrot.dismiss_replay_popup(altdriver)
         activity_runner.clear_activity_intro(altdriver, here)
         for _ in range(60):
@@ -547,8 +553,11 @@ def tetris(altdriver):
             print("   [restart] board stuck (%s) — leaving TETRIS and re-entering for a "
                   "fresh board (%d/%d)" % (stuck, restarts, MAX_RESTARTS))
             if not reenter():
-                print("[warn] tetris: could not re-enter the activity; stopping.")
-                return
+                # Returning quietly here read as PASSED upstream (01/12/2026, vt354003
+                # lesson 2: 45 s, nothing finished). The board was NOT played to the
+                # end, so say so loudly; the runner retries or fails with this reason.
+                raise RuntimeError(f"TETRIS board stuck ({stuck}) and the activity could not be "
+                                   f"re-entered for a fresh board")
             cur_full, target, W, tiles, blank_idx = None, "", 0, [], []
             placed, placed_at, filled = [], [], []
             flush_since, word_since, last_act = None, time.time(), time.time()
